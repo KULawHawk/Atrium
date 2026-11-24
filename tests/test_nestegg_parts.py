@@ -2166,3 +2166,39 @@ def test_spoke_pinned_folders_fail_without_folder_pins(tmp_path, monkeypatch, ca
     rep = m.Report()
     m.models(rep, {"name": "P", "roots": ["x"], "models": [{"step": "spoke_pinned_folders"}]}, tmp_path, tmp_path, tmp_path / "envs", Path("py"), tmp_path / "l")
     assert rep.fails == 1 and "no local_root, folder and kept_files" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- C-6 (11/24): obsidian's base requirements
+def test_every_environment_holding_obsidian_carries_its_spacy_requirements() -> None:
+    """Obsidian #67 (PA-3) made spaCy and en_core_web_sm base requirements of the obsidian dist. Every part that
+    installs obsidian (as its repo or through add_repos) must lock spaCy and install the model wheel, or the
+    installer's own `pip check` fails that part on a fresh install (reproduced 11/24 at Obsidian a95747a)."""
+    for p in PARTS["parts"]:
+        if p["repo"] != "obsidian" and "obsidian" not in p.get("add_repos", []):
+            continue
+        lst = (LOCKS / "lists" / f"{p['name']}_py{p['python']}.txt").read_text(encoding="utf-8")
+        names = {ln.split("==")[0].lower() for ln in lst.splitlines() if "==" in ln}
+        assert {"spacy", "thinc", "spacy-legacy", "spacy-loggers", "weasel"} <= names, p["name"]
+        assert any(m["step"] == "spacy_model" for m in p.get("models", [])), p["name"]
+
+
+def test_model_wheels_go_in_before_pip_check(tmp_path: Path, monkeypatch) -> None:
+    """The pinned model wheel is installed after the part's source and BEFORE `pip check`; a failed install is a
+    FAIL row and stops the build (no pip check against a half-built environment)."""
+    m = _mod()
+    calls: list[list[str]] = []
+    monkeypatch.setattr(m, "saved_model_wheel", lambda spec, envs, log: None)
+    monkeypatch.setattr(m, "run", lambda argv, log, **kw: calls.append([str(a) for a in argv]) or 0)
+    part = {"name": "locutus", "models": [{"step": "spacy_model", "wheel": "https://example.invalid/w.whl",
+                                           "wheel_sha256": "a" * 64, "name": "w"}, {"step": "unpinned"}]}
+    rep = m.Report()
+    assert m.model_wheels_before_check(rep, part, tmp_path, tmp_path / "py", tmp_path / "log.txt") is True
+    assert calls == [[str(tmp_path / "py"), "-m", "pip", "install", "--no-deps", "https://example.invalid/w.whl#sha256=" + "a" * 64]]
+    monkeypatch.setattr(m, "run", lambda argv, log, **kw: 1)
+    rep = m.Report()
+    assert m.model_wheels_before_check(rep, part, tmp_path, tmp_path / "py", tmp_path / "log.txt") is False
+    assert rep.fails == 1
+    assert m.model_wheels_before_check(m.Report(), {"name": "x"}, tmp_path, tmp_path / "py", tmp_path / "log.txt") is True
+    src = (NESTEGG / "install_parts.py").read_text(encoding="utf-8")
+    body = src[src.index("def _build_env("):]
+    assert body.index("model_wheels_before_check(") < body.index('"pip", "check"')
