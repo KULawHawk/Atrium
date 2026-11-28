@@ -1,0 +1,13 @@
+{
+ "schema": 1,
+ "release": "RC-1-draft",
+ "status": "draft",
+ "about": "The commits the installer puts in <InstallRoot>\\src (fetch_code.py). 'draft' = the main heads read 2026-11-24 3:45 AM CT, NOT a tested release: an install from them ends HOLD. Only Jake's RC manifest (go-live, overnight C-3) may change status to 'tested', with the SHAs it tested.",
+ "repos": {
+  "Conclave": {"repo": "KULawHawk/Conclave", "commit": "cb36f82b915d69e785a5d30adf0264212eafd9e0"},
+  "locutus": {"repo": "KULawHawk/Locutus", "commit": "cc5d8b4f87a6bc8ad6c5e6d4ea182d57e56a64ec"},
+  "sequoia": {"repo": "KULawHawk/Sequoia", "commit": "e05690d2b316f3aa3a0f05852dab309efcaadfce"},
+  "obsidian": {"repo": "KULawHawk/Obsidian", "commit": "a95747a3e039e94cc89f53167887e8113b42e99a"},
+  "atrium": {"repo": "KULawHawk/Atrium", "commit": "50b0ecd8328d7a34cb9471972e0026e64e63c5a2"}
+ }
+}

@@ -1,33 +1,52 @@
 # Install-AdAstra.ps1 - the ONE command that installs the APEX suite (Jake 11/22 5:34 PM: "Anytime you can run one
 # command that will take care of all the parts at once, that's the way it should be done.")
 #
-#   Double-click "Install AdAstra.cmd"          (installs)
-#   ... Install AdAstra.cmd -DryRun              (says what each phase would do; installs nothing)
+#   Double-click "Install AdAstra.cmd"                   (installs, Standard: every opt-in reader stays OFF)
+#   ... Install AdAstra.cmd -DryRun                       (says what each phase would do; installs nothing)
+#   ... Install AdAstra.cmd -Customized                   (one checklist after the parts are built: opt-in readers)
+#   ... Install AdAstra.cmd -ReadersOn HtrQwen,GlmOcr     (the same choice given up front, no question asked)
+#   ... Install AdAstra.cmd -Bundle D:\AdAstra-RC-1       (the code from an offline bundle instead of GitHub)
+#   ... Install AdAstra.cmd -Src C:\dev                   (use clones already there: checked, never changed)
+#   ... Install AdAstra.cmd -NoDesktop                    (Start menu shortcuts only)
 #
-# It runs, in order, stopping at the first phase that does not pass:
-#   phase 1  Install-Prereqs.ps1   the Windows programs (Python 3.13, Git, Tesseract, Poppler, ...) through winget
-#   phase 2  install_parts.py      every part in its own environment from exact, hash-checked versions, then the
+# It runs, in order, stopping at the first phase that FAILs (a HOLD carries on and is reported at the end):
+#   phase 1  Install-Prereqs.ps1   the Windows programs (Python 3.13, Git, GitHub CLI, Tesseract, Poppler, ...)
+#   phase 2  fetch_code.py         the five repos at the release's pinned commits (release_pins.json), from GitHub
+#                                  with the person's own gh sign-in, or from an offline bundle; with -Src, only checked
+#   phase 3  install_parts.py      every part in its own environment from exact, hash-checked versions, then the
 #                                  reader record (envs\reader_envs.json) and each reader's self-test
-# Every Windows security box and winget agreement stays the person's own answer: this script never passes
+#   phase 4  install_finish.py     Settings switches, launchers, Start menu / Desktop shortcuts, the install
+#                                  inventory, and a real headless start of the Workbench
+# Afterwards "Ad Astra Doctor" in the Start menu re-checks the install (read-only).
+# Every Windows security box, winget agreement and sign-in stays the person's own answer: this script never passes
 # -AssumeYes, never clicks, skips or avoids one. It deletes nothing, changes no Windows setting, reads no key.
-# Sources: <InstallRoot>\src must hold Conclave, locutus, sequoia, obsidian and atrium; a missing one is a FAIL
-# before anything is installed. Last line: NESTEGG-INSTALL: PASS | HOLD n | FAIL (never a silent pass).
+# Last line: NESTEGG-INSTALL: PASS | HOLD | FAIL (never a silent pass).
 param(
     [string]$InstallRoot = (Join-Path $env:USERPROFILE 'AdAstra'),
     [string]$Src = '',
+    [string]$Bundle = '',
+    [string]$ReadersOn = '',
+    [switch]$Customized,
+    [switch]$NoDesktop,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$checkOnly = [bool]$Src
 if (-not $Src) { $Src = Join-Path $InstallRoot 'src' }
 $envs = Join-Path $InstallRoot 'envs'
+$repos = @('Conclave', 'locutus', 'sequoia', 'obsidian', 'atrium')
+$holds = @()
 
 function Done([string]$Line, [int]$Code) { Write-Host ''; Write-Host $Line; exit $Code }
 
-$missing = @('Conclave', 'locutus', 'sequoia', 'obsidian', 'atrium') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Src $_) -PathType Container) }
-if ($missing) { Done ("NESTEGG-INSTALL: FAIL - source folders missing in {0}: {1}" -f $Src, ($missing -join ', ')) 1 }
+if ($checkOnly -and $Bundle) { Done 'NESTEGG-INSTALL: FAIL - give -Src (clones already there) or -Bundle (offline code), not both' 1 }
+if ($Customized -and $ReadersOn) { Done 'NESTEGG-INSTALL: FAIL - give -Customized (asks later) or -ReadersOn (given now), not both' 1 }
+if ($Bundle -and -not (Test-Path -LiteralPath (Join-Path $Bundle 'bundle_manifest.json') -PathType Leaf)) {
+    Done ("NESTEGG-INSTALL: FAIL - {0} holds no bundle_manifest.json; nothing installed" -f $Bundle) 1
+}
 
-Write-Host "=== phase 1 of 2: Windows programs ==="
+Write-Host "=== phase 1 of 4: Windows programs ==="
 $p1 = @{ InstallRoot = $InstallRoot }
 if ($DryRun) { $p1.DryRun = $true }
 $last1 = ''
@@ -36,13 +55,71 @@ if ($last1 -ne 'NESTEGG-PREREQS: PASS') {
     Done ("NESTEGG-INSTALL: FAIL - phase 1 ended '{0}'; phase 2 not started" -f $(if ($last1) { $last1 } else { 'with no result line' })) 1
 }
 
-Write-Host "=== phase 2 of 2: parts ==="
-$a2 = @('-3.13', '-I', (Join-Path $here 'install_parts.py'), '--src', $Src, '--envs', $envs)
-if ($DryRun) { $a2 += '--dry-run' }
+Write-Host "=== phase 2 of 4: code (the five repos at one release) ==="
+$fc = Join-Path $here 'fetch_code.py'
+if ($checkOnly) {
+    $a2 = @('-3.13', '-I', $fc, 'verify', '--src', $Src)
+} else {
+    $a2 = @('-3.13', '-I', $fc, 'fetch', '--src', $Src)
+    if ($Bundle) { $a2 += @('--bundle', $Bundle) }
+    if ($DryRun) { $a2 += '--dry-run' }
+}
 & py @a2
 $rc = $LASTEXITCODE
-switch ($rc) {
-    0 { Done 'NESTEGG-INSTALL: PASS' 0 }
-    2 { Done 'NESTEGG-INSTALL: HOLD - installed, but some parts wait on a measurement or a decision (see the HOLD rows above)' 2 }
-    default { Done ("NESTEGG-INSTALL: FAIL - phase 2 exit {0} (see the FAIL rows above)" -f $rc) 1 }
+if ($rc -eq 2) { $holds += 'phase 2 (code)' }
+elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 2 exit {0} (see the FAIL rows above); phase 3 not started" -f $rc) 1 }
+
+$missing = $repos | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Src $_) -PathType Container) }
+if ($missing -and -not $DryRun) { Done ("NESTEGG-INSTALL: FAIL - source folders missing in {0}: {1}" -f $Src, ($missing -join ', ')) 1 }
+
+Write-Host "=== phase 3 of 4: parts ==="
+if ($missing) {
+    Write-Host ("TODO  phase 3 dry run not run: the code is not in {0} yet (a dry run downloads nothing)" -f $Src)
+} else {
+    $a3 = @('-3.13', '-I', (Join-Path $here 'install_parts.py'), '--src', $Src, '--envs', $envs)
+    if ($DryRun) { $a3 += '--dry-run' }
+    & py @a3
+    $rc = $LASTEXITCODE
+    if ($rc -eq 2) { $holds += 'phase 3 (parts)' }
+    elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 3 exit {0} (see the FAIL rows above); phase 4 not started" -f $rc) 1 }
 }
+
+$fin = Join-Path $here 'install_finish.py'
+if ($Customized -and -not $DryRun) {
+    Write-Host ''
+    Write-Host '=== Customized: optional readers (each is OFF unless you turn it on; you can change this later in Settings) ==='
+    $names = @()
+    & py -3.13 -I $fin readers --root $InstallRoot | ForEach-Object { $s = "$_"; if ($s -match '^READER (\S+)$') { $names += $Matches[1] } elseif ($s) { Write-Host $s } }
+    if ($LASTEXITCODE -ne 0) { Done 'NESTEGG-INSTALL: FAIL - the optional readers could not be listed (see above); phase 4 not started' 1 }
+    for ($i = 0; $i -lt $names.Count; $i++) { Write-Host ("  {0}. {1}" -f ($i + 1), $names[$i]) }
+    Write-Host '  A run with any of these ON is a research run.'
+    $ans = Read-Host 'Type the numbers to turn ON, separated by commas, or just press Enter for none'
+    $picked = @()
+    foreach ($t in ($ans -split ',')) {
+        $t = $t.Trim()
+        if (-not $t) { continue }
+        $n = 0
+        if (-not [int]::TryParse($t, [ref]$n) -or $n -lt 1 -or $n -gt $names.Count) {
+            Done ("NESTEGG-INSTALL: FAIL - '{0}' is not one of the numbers 1 to {1}; nothing was turned on, phase 4 not started" -f $t, $names.Count) 1
+        }
+        $picked += $names[$n - 1]
+    }
+    $ReadersOn = ($picked | Select-Object -Unique) -join ','
+    Write-Host ("  turning ON: {0}" -f $(if ($ReadersOn) { $ReadersOn } else { 'none (all stay OFF)' }))
+}
+
+Write-Host "=== phase 4 of 4: finish (Settings switches, shortcuts, inventory, start-up) ==="
+$a4 = @('-3.13', '-I', $fin, 'finish', '--root', $InstallRoot)
+if ($ReadersOn) { $a4 += @('--readers-on', $ReadersOn) }
+if ($NoDesktop) { $a4 += '--no-desktop' }
+if ($DryRun) { $a4 += '--dry-run' }
+& py @a4
+$rc = $LASTEXITCODE
+if ($rc -eq 2) { $holds += 'phase 4 (finish)' }
+elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 4 exit {0} (see the FAIL rows above)" -f $rc) 1 }
+
+if ($DryRun) { Done 'NESTEGG-INSTALL: DRY RUN - nothing installed (see the TODO rows above)' 0 }
+if ($holds) {
+    Done ("NESTEGG-INSTALL: HOLD - installed, but {0} ended HOLD: a draft release, or parts that wait on a measurement or a decision (see the HOLD rows above)" -f ($holds -join ', ')) 2
+}
+Done 'NESTEGG-INSTALL: PASS' 0
