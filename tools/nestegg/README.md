@@ -9,19 +9,46 @@ Plan: project share `installer/PLAN_installer_2026-11-20.md`.
 
 | File | Phase | What it does |
 |---|---|---|
-| **`Install AdAstra.cmd` / `Install-AdAstra.ps1`** | **1 + 2, the one command** | Jake 11/22: "Anytime you can run one command that will take care of all the parts at once, that's the way it should be done." Runs phase 1, then phase 2 only if phase 1 ends `PASS`. Sources from `<InstallRoot>\src` (all five repos, or FAIL before anything installs). Creates the per-aim learning folders under `<InstallRoot>\learning` (create-only, never touches existing contents). `-DryRun` installs nothing. Ends `NESTEGG-INSTALL: PASS`, `HOLD` or `FAIL`. |
+| **`Install AdAstra.cmd` / `Install-AdAstra.ps1`** | **1 to 4, the one command** | Jake 11/22: "Anytime you can run one command that will take care of all the parts at once, that's the way it should be done." Runs phases 1 to 4 in order; a FAIL stops the next phase, a HOLD carries on and is reported at the end. Phase 2 downloads the five repos into `<InstallRoot>\src` at the release's commits (or, with `-Src <folder>`, only checks clones already there and never changes them; with `-Bundle <folder>`, installs them from an offline bundle). `-Customized` asks one question after the parts are built: which optional readers to turn on (Enter = none); `-ReadersOn A,B` gives the same answer up front. `-NoDesktop` makes Start menu shortcuts only. Creates the per-aim learning folders under `<InstallRoot>\learning` (create-only, never touches existing contents). `-DryRun` installs nothing and ends `NESTEGG-INSTALL: DRY RUN`. Otherwise it ends `NESTEGG-INSTALL: PASS`, `HOLD` or `FAIL`. |
 | `Check AdAstra.cmd` / `Check-AdAstra.ps1` | 0, read-only | Checks Windows, disk, install folder, winget, Python 3.13 and 3.12, Git, Tesseract, Poppler, MuPDF mutool, VC++ runtime, GPU and TPM (report only), network, GitHub sign-in. Ends `NESTEGG-CHECK: PASS` or `GAPS n`. Installs nothing. |
 | `Install-Prereqs.ps1` | 1, programs | See below. Ends `NESTEGG-PREREQS: PASS` or `FAIL n`. |
-| `install_parts.py` + `parts.json` + `locks/` | 2, parts | Builds every one of the 38 parts in its own environment from exact versions with hashes, then proves it is complete. Ends `NESTEGG-PARTS: PASS`, `HOLD n` or `FAIL n`. |
-| `htrlens_models.py` + `htrlens_models.json` | 2, HtrLens model files | Fetches the Kraken and TrOCR weights, checks every pinned sha256, loads them offline. Ends `NESTEGG-HTRLENS: PASS` or `FAIL n`. |
-| `saved_copies.py` + `saved_copies.json` | 2, saved copies | Decision 30 A (Jake 11/23). Every package and model file is looked for in this order: the home copy `<InstallRoot>\saved`, then the private saved-copy release, then the original site. Each file is hash-checked whichever copy it came from. Files are stored under their sha256, in parts under 2 GiB. A home-network disk can be added as one more folder entry. `check <folder>` re-hashes a copy. |
+| `fetch_code.py` + `release_pins.json` | 2, code | See below. Ends `NESTEGG-CODE: PASS`, `HOLD n` or `FAIL n`. |
+| `install_parts.py` + `parts.json` + `locks/` | 3, parts | Builds every one of the 38 parts in its own environment from exact versions with hashes, then proves it is complete. Ends `NESTEGG-PARTS: PASS`, `HOLD n` or `FAIL n`. |
+| `htrlens_models.py` + `htrlens_models.json` | 3, HtrLens model files | Fetches the Kraken and TrOCR weights, checks every pinned sha256, loads them offline. Ends `NESTEGG-HTRLENS: PASS` or `FAIL n`. |
+| `saved_copies.py` + `saved_copies.json` | 3, saved copies | Decision 30 A (Jake 11/23). Every package and model file is looked for in this order: the home copy `<InstallRoot>\saved`, then the private saved-copy release, then the original site. Each file is hash-checked whichever copy it came from. Files are stored under their sha256, in parts under 2 GiB. A home-network disk can be added as one more folder entry. `check <folder>` re-hashes a copy. |
+| `install_finish.py` | 4, finish | See below. Ends `NESTEGG-FINISH: PASS`, `HOLD n` or `FAIL n`. |
+| `Doctor AdAstra.cmd` | after, read-only | The Start menu's "Ad Astra Doctor". Re-checks a finished install. Ends `NESTEGG-DOCTOR: PASS`, `HOLD n` or `FAIL n`. |
 | `Pull Saved Copies.cmd` | home copy | Double-click: fills `%USERPROFILE%\AdAstra\saved` from the private release, checking free disk first and hash-checking every piece. Uses your own `gh` sign-in. Ends `SAVED-COPIES: PASS` or `FAIL n`. |
 | `build_saved_release.py` + `release/build-saved-copy.yml` | release build | Runs only in the private saved-copies repository (Atrium is public). It downloads each pinned file, refuses a wrong hash, uploads it in parts, and keeps only one file on disk at a time. It can resume after a stop. |
 | `release/source_pin.py` | release build | Pins the saved-copies repository's tools to one Atrium commit on main. `make` writes SOURCE.txt (the commit plus a sha256 for every tool file at that commit). The build job runs `verify` (fetched from that commit) and stops before uploading anything if a file differs or an unpinned file is present. |
 
-Still to come: release download of the five repos (I2 = C), core start-up, Settings switches, shortcuts and inventory, the doctor.
+Not done yet: the Windows proof of phases 2 and 4 on a real PC (staged as a press-Enter item), and marking a release `tested` (only Jake's RC manifest does that; until then every install ends HOLD).
 
-## Phase 2: parts (`install_parts.py`)
+## Phase 2: code (`fetch_code.py`)
+
+`python -I fetch_code.py fetch --src <InstallRoot>\src [--bundle <folder>] [--dry-run]` / `verify --src <folder>` / `make-bundle --from <clones> --out <empty folder>`
+
+I2 = C: GitHub at one tested release by default, plus an offline bundle on request.
+
+1. **One release, five commits.** `release_pins.json` names the release, its status (`draft` or `tested`) and the full 40-character commit of each repo. A pins file with any problem is refused whole. A `draft` release installs exactly, but the run ends HOLD: it is not a release candidate until Jake's RC manifest marks it `tested`.
+2. **From GitHub** with the person's own `gh` sign-in (git uses `gh auth git-credential`; never a password prompt, never a stored token). Each repo is cloned beside the target as `<repo>.new-<time>`, checked out at the pinned commit (detached), and read back: HEAD must equal the pin and the tree must be clean. Files are checked out as committed (`core.autocrlf=false`, `core.eol=lf` in that copy's own `.git/config` only), so hashed files keep the bytes CI tested.
+3. **From an offline bundle**: `make-bundle` writes one `git bundle` per repo plus `bundle_manifest.json` (commit, size, sha256). `fetch --bundle` refuses a bundle for another release and any bundle file whose sha256 differs from the manifest.
+4. **Nothing deleted.** A copy already at the pin with a clean tree is left alone. Any other copy is renamed `<repo>.kept-<time>` (WARN if it had local changes) before the new one moves in. A failed download leaves the old copy untouched.
+5. **`-Src` = check only.** Clones a developer already has are checked with `verify` and never changed: a different commit or local changes is HOLD.
+
+## Phase 4: finish (`install_finish.py`)
+
+`python -I install_finish.py finish --root <InstallRoot> [--readers-on A,B] [--no-desktop] [--dry-run]` / `doctor --root <InstallRoot>` / `readers --root <InstallRoot>`
+
+1. **Settings switches** (I4 A, SET-2): every optional reader stays OFF unless ticked. The switch names and the Settings file's place come from the installed Conclave (`conclave.contracts.reader_switches`), never from here. Only the ticked switches are set to `true`; nothing else changes; the old file is kept as `.kept-<time>`; a Settings file that cannot be read is never overwritten (FAIL).
+2. **Launchers**: phase 3's capture launcher where it was written; otherwise `<InstallRoot>\bin\Open Workbench.cmd` / `Open Review Console.cmd` with the Tesseract, Poppler and mutool folders phase 1 recorded. A file there the installer did not write is never replaced.
+3. **Shortcuts**: Start menu folder "Ad Astra" (Workbench, Review Console, Doctor) and the Desktop (Workbench, Review Console). A shortcut already there that is not in the installer's inventory is left alone (WARN).
+4. **Install inventory** `<InstallRoot>\.adastra\install_inventory.json` (INSTALL_PATH_DESIGN.md section 5): the release and each repo's commit, every part's verified environment, and every touchpoint outside the install folder (shortcuts managed; the Python interpreters, the Settings file and the capture key's place not managed; the key is never opened). The previous one is kept as `.kept-<time>`.
+5. **Core start-up**: the Workbench starts for real, headless (its own launch self-test), and must exit 0 within the hang guard.
+
+The **doctor** re-checks all of it read-only: the repos at the release, every part's verified environment, the reader record against LensRunner's own validator, the Settings file, every managed touchpoint, and the start-up.
+
+## Phase 3: parts (`install_parts.py`)
 
 `python -I install_parts.py --src <folder with Conclave, locutus, sequoia, obsidian, atrium> --envs <folder> [--only A,B] [--dry-run]`
 

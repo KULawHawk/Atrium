@@ -1,4 +1,4 @@
-"""Build every part's environment and prove it is complete (Nestegg phase 2; run with python -I).
+"""Build every part's environment and prove it is complete (Nestegg phase 3; run with python -I).
 
 Jake 11/22 12:20 AM CT: "Any packages or anything that is used, referenced, etc. needs to be
 included as part of the build." So each part (parts.json) gets its own environment, its
@@ -1747,7 +1747,7 @@ def main(argv: list[str] | None = None) -> int:
     for u in sorted(unknown):
         rep.row("FAIL", u, "not a part in parts.json")
     gpu = False if a.dry_run else has_nvidia()
-    print(f"Nestegg phase 2: {len(parts)} parts, torch build: {'CUDA' if gpu else 'CPU'}{'  [DRY RUN]' if a.dry_run else ''}")
+    print(f"Nestegg phase 3 (parts): {len(parts)} parts, torch build: {'CUDA' if gpu else 'CPU'}{'  [DRY RUN]' if a.dry_run else ''}")
     # Every import outside the part's own packages is checked in the part's environment, including names from the
     # five repos (Jake 11/22: anything referenced is part of the build). A Conclave part that imports locutus,
     # obsidian or another conclave_* distribution must have it installed, or the probe names it as a FAIL.
