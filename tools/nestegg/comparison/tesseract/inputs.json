@@ -1,0 +1,9 @@
+{
+  "what": "Fixed synthetic pages for the Tesseract comparison test (SET-11). Made up text only; no patient data, no manual pages.",
+  "args": ["--psm", "6", "-l", "eng"],
+  "inputs": [
+    {"file": "page1_prose.png", "sha256": "fa8fe767b0979e5e62e8387f066cb98c4f28feecd2c699cd2167955059c93ae8", "says": "four plain sentences"},
+    {"file": "page2_numbers.png", "sha256": "bd254b6f8f1fadcd9055a18a93cb1552035e9a6b39525a87e8c7080ac369a663", "says": "a five-row table of made-up numbers"},
+    {"file": "page3_mixed.png", "sha256": "d57e9735c56c08f878f63ee33d837cc576bb2c2361209c31089a21c568cf6201", "says": "codes, decimals, tick boxes and an address"}
+  ]
+}
