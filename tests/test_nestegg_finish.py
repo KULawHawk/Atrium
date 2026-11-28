@@ -189,6 +189,39 @@ def test_no_choices_leaves_every_opt_in_reader_off_and_writes_no_settings(inst, 
     assert not shell.desktop.exists() and len(shell.made) == 3
 
 
+def test_no_ticks_with_a_switch_already_on_names_it_and_never_says_all_off(inst, capsys) -> None:
+    """Reviewer 3 on #122: with nothing ticked, a key already ON must be named, not reported as OFF (false PASS)."""
+    m, lay, settings, shell, tmp = inst
+    settings.parent.mkdir(parents=True)
+    before = {"readers_on.htrqwen": True, "theme": "dark"}
+    settings.write_text(json.dumps(before), encoding="utf-8")
+    assert m.main(["finish", "--root", str(lay.root), "--no-desktop"]) == 0
+    out = capsys.readouterr().out
+    assert "every opt-in reader stays OFF" not in out
+    assert "left ON (never switched off), research runs (RUN-11): readers_on.htrqwen" in out
+    assert "OFF: readers_on.glmocr, readers_on.htrhosted" in out
+    assert json.loads(settings.read_text(encoding="utf-8")) == before and not list(settings.parent.glob("*.kept-*"))
+
+
+def test_no_ticks_with_an_unreadable_settings_file_is_a_fail(inst, capsys) -> None:
+    m, lay, settings, shell, tmp = inst
+    settings.parent.mkdir(parents=True)
+    settings.write_text("{not json", encoding="utf-8")
+    assert m.main(["finish", "--root", str(lay.root), "--no-desktop"]) == 1
+    out = capsys.readouterr().out
+    assert "already ON cannot be confirmed" in out and "every opt-in reader stays OFF" not in out
+    assert settings.read_text(encoding="utf-8") == "{not json"
+
+
+def test_ticked_branch_also_names_switches_already_on(inst, capsys) -> None:
+    m, lay, settings, shell, tmp = inst
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"readers_on.htrhosted": True}), encoding="utf-8")
+    assert m.main(["finish", "--root", str(lay.root), "--choices", str(_choices(tmp, ["HtrQwen"]))]) == 0
+    out = capsys.readouterr().out
+    assert "ON as ticked: readers_on.htrqwen" in out and "left ON (never switched off), research runs (RUN-11): readers_on.htrhosted" in out
+
+
 def test_unreadable_settings_file_is_never_overwritten(inst, capsys) -> None:
     m, lay, settings, shell, tmp = inst
     settings.parent.mkdir(parents=True)

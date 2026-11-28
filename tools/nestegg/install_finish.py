@@ -212,7 +212,7 @@ def settings_switches(rep: Report, lay: Layout, choices_file: Path | None, dry: 
         elif dry:
             rep.row("TODO", label, "would read the opt-in reader switches from the installed Conclave; none ticked, all stay OFF")
         else:
-            rep.row("WARN", label, f"{prob}; nothing ticked, so every opt-in reader stays OFF")
+            rep.row("WARN", label, f"{prob}; nothing ticked and no switch changed, but whether any opt-in reader is already ON could not be checked")
         return None
     keys = {k.lower(): v for k, v in names["keys"].items()}
     target = Path(names["path"])
@@ -222,24 +222,33 @@ def settings_switches(rep: Report, lay: Layout, choices_file: Path | None, dry: 
         rep.row("FAIL", label, f"not opt-in readers in this Conclave: {', '.join(unknown)} (they are: "
                                f"{', '.join(sorted(keys))}); no switch changed")
         return touch
-    if not wanted:
-        rep.row("PASS", label, f"every opt-in reader stays OFF (strictest; each can be turned on later in Settings): "
-                               f"{', '.join(sorted(keys))}")
-        return touch
-    set_keys = [keys[w] for w in wanted]
-    if dry:
-        rep.row("TODO", label, f"would turn ON in {target}: {', '.join(set_keys)}")
-        return touch
+    # The Settings file is read in every branch (reviewer 3, #122): a switch already ON is never reported as OFF.
     cur, prob = read_json(target)
     if prob or (cur is not None and not isinstance(cur, dict)):
-        rep.row("FAIL", label, f"{prob or f'{target} does not hold a JSON object'}; it is left untouched and the ticked "
-                               f"readers stay OFF: {', '.join(wanted)}")
+        tail = f"the ticked readers stay OFF: {', '.join(wanted)}" if wanted else \
+            "so whether any opt-in reader is already ON cannot be confirmed"
+        rep.row("FAIL", label, f"{prob or f'{target} does not hold a JSON object'}; it is left untouched and {tail}")
         return touch
     cur = dict(cur or {})
+    set_keys = [keys[w] for w in wanted]
+    left_on = sorted(k for k in keys.values() if cur.get(k) is True and k not in set_keys)
+    left_note = (f"; already ON before this install and left ON (never switched off), research runs (RUN-11): "
+                 f"{', '.join(left_on)}") if left_on else ""
+    if not wanted:
+        if left_on:
+            off = sorted(k for k in keys.values() if k not in left_on)
+            rep.row("PASS", label, f"nothing ticked; OFF: {', '.join(off) or 'none'}{left_note}")
+        else:
+            rep.row("PASS", label, f"every opt-in reader stays OFF (strictest; each can be turned on later in Settings): "
+                                   f"{', '.join(sorted(keys))} (read in {target})")
+        return touch
+    if dry:
+        rep.row("TODO", label, f"would turn ON in {target}: {', '.join(set_keys)}{left_note}")
+        return touch
     todo = [k for k in set_keys if cur.get(k) is not True]
     touch["keys_set_by_installer"] = set_keys
     if not todo:
-        rep.row("PASS", label, f"already ON: {', '.join(set_keys)} (research runs, RUN-11)")
+        rep.row("PASS", label, f"already ON: {', '.join(set_keys)} (research runs, RUN-11){left_note}")
         return touch
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -258,7 +267,7 @@ def settings_switches(rep: Report, lay: Layout, choices_file: Path | None, dry: 
         rep.row("FAIL", label, f"{target} did not read back with {', '.join(set_keys)} ON")
         return touch
     rep.row("PASS", label, f"ON as ticked: {', '.join(set_keys)} in {target}. Runs using them are research runs "
-                           "(RUN-11); turn any off in Settings")
+                           f"(RUN-11); turn any off in Settings{left_note}")
     return touch
 
 
