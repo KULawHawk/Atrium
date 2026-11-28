@@ -35,7 +35,7 @@ documentprofiler_py3.13.txt: RESOLVED TODAY, NOT MEASURED (declared install; no 
 harness_adapters_py3.13.txt: RESOLVED TODAY, NOT MEASURED (declared install; no calibration freeze exists)
 launcher_py3.13.txt: RESOLVED TODAY, NOT MEASURED (declared install; no calibration freeze exists)
 lens_roster_py3.13.txt: RESOLVED TODAY, NOT MEASURED (declared install; no calibration freeze exists)
-locutus_py3.13.txt: RESOLVED TODAY, NOT MEASURED. Built from locutus main 5eb87e1 [coupling,forge] PLUS obsidian main c09a544 base packages (no ui or ner), because the Forge export refuses to run without Obsidian (src/locutus/forge/egress.py). Changed after the installer test run: needs a re-test.
+locutus_py3.13.txt: RESOLVED TODAY, NOT MEASURED. Built from locutus main 5eb87e1 [coupling,forge] PLUS obsidian main c09a544 base packages (no ui or ner), because the Forge export refuses to run without Obsidian (src/locutus/forge/egress.py). Changed after the installer test run: needs a re-test. 11/24 (C-6): spaCy 3.8.18 and its closure added, at the exact versions of obsidian_py3.13.txt, because Obsidian #67 (PA-3) made spacy + en_core_web_sm base requirements of the obsidian dist this part installs; without them the installer's pip check fails this part (reproduced at Obsidian a95747a). Package accounting's backup copy should be re-saved to match.
 observatory_py3.13.txt: RESOLVED TODAY, NOT MEASURED (declared install; no calibration freeze exists)
 obsidian_py3.13.txt: RESOLVED TODAY, NOT MEASURED (declared install; no calibration freeze exists)
 reviewconsole_py3.13.txt: RESOLVED TODAY, NOT MEASURED (declared install; no calibration freeze exists)

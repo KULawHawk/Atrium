@@ -667,6 +667,8 @@ def _build_env(rep: Report, part: dict, src: Path, envs: Path, env: Path, log: P
     if run([py, "-m", "pip", "install", "--no-deps", *args], log):
         rep.row("FAIL", name, f"installing the part's own source failed (see {log})")
         return False
+    if not model_wheels_before_check(rep, part, envs, py, log):
+        return False
     chk = subprocess.run([py, "-m", "pip", "check"], capture_output=True, text=True)
     if chk.returncode:
         for ln in (chk.stdout or chk.stderr).strip().splitlines():
@@ -1024,6 +1026,30 @@ def saved_model_wheel(m: dict, envs: Path, log: Path) -> Path | None:
                        say=lambda msg: _saved_say(msg, fh))
         fh.write(f"saved copy: {fn} <- {src or 'not in any saved copy (original URL, hash-pinned)'}\n")
     return dest if src else None
+
+
+def model_wheels_before_check(rep: Report, part: dict, envs: Path, py: Path, log: Path) -> bool:
+    """Install the part's model wheels (parts.json "models", step spacy_model) BEFORE `pip check`.
+
+    Since Obsidian #67 (PA-3, 11/22) the obsidian dist names en_core_web_sm as a base requirement, so `pip check` in
+    every environment holding obsidian (the obsidian part, and the locutus part through add_repos) fails until that
+    wheel is in. The model step in models() still runs later and still decides PASS/FAIL against Obsidian's own
+    content pin; this only puts the same pinned wheel in first (saved copy first, else the hash-pinned URL)."""
+    for m in part.get("models", []):
+        if m.get("step") != "spacy_model":
+            continue
+        try:
+            local = saved_model_wheel(m, envs, log)
+        except Exception as exc:  # never silent: a FAIL row, then the pinned URL (pip still checks its sha256)
+            local = None
+            rep.row("FAIL", f"{m['name']} saved copy", f"reading the saved copies failed ({type(exc).__name__}: {exc}); "
+                    "trying the original URL, hash-pinned")
+        rc = run([py, "-m", "pip", "install", "--no-deps", "--no-index", local], log) if local else \
+            run([py, "-m", "pip", "install", "--no-deps", f"{m['wheel']}#sha256={m['wheel_sha256']}"], log)
+        if rc:
+            rep.row("FAIL", part["name"], f"{m['name']} could not be installed before pip check (see {log})")
+            return False
+    return True
 
 
 def saved_models(rep: Report, part: dict, envs: Path) -> None:

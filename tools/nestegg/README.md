@@ -46,13 +46,25 @@ Windows security boxes, sign-ins, signups and agreements (including any HIPAA ag
 Installs what is missing, leaves what is present alone: Python 3.13 and 3.12 (per user), Git,
 GitHub CLI, Tesseract OCR, Poppler (per user), MuPDF mutool, VC++ runtime. Everything comes through
 winget at one pinned version (`--version`), and winget checks each download against its signed
-manifest's sha256. A program with no measured version yet (today: Tesseract) is FAIL "not locked"
-if it would have to be installed, and is never installed unpinned. CI checks winget still offers
+manifest's sha256. Tesseract is locked to the version proven on Jake's PC, 5.4.0.20240606: its installer's
+sha256 and its tesseract.exe's sha256 are measured and written in `Install-Prereqs.ps1`, and it installs only from
+the kept installer file. A program with no measured version would be FAIL "not locked" if it had to be installed,
+and is never installed unpinned. CI checks winget still offers
 every pinned version. A program that is already present is left alone at whatever version it is (only fresh installs are pinned); phase 0 reports the version it finds. `-DryRun` only says what it would do.
 Windows security boxes and winget's agreement question are the person's own answers; `-AssumeYes`
 exists only for the clean-Windows test machine. Nothing is deleted and no Windows setting or
 permanent PATH is changed by this script. Log: `<InstallRoot>\.adastra\install_log\`; found paths:
 `<InstallRoot>\.adastra\prereqs.json`. Last line `NESTEGG-PREREQS: PASS` or `FAIL n`.
+
+## Updating Tesseract: the comparison test (SET-11)
+
+Before any other Tesseract version becomes the one in use, run
+`python compare_tesseract.py --known <folder of the working tesseract> --candidate <folder of the new one>`.
+Both run on the same fixed synthetic pages in `comparison/tesseract/` (each checked against its sha256 in
+`inputs.json`; made-up text only) with the same arguments, and their text must match page for page.
+`TESS-COMPARE: PASS n` means every page matched; `FAIL n` prints the differences, and the known-working version
+stays in use. The script only reads and runs the two programs: it installs, replaces and deletes nothing, and the
+kept installer of the working version is never touched.
 
 ## Saved copies of the Windows programs (Decision 174 B)
 
