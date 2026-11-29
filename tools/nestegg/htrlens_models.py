@@ -21,7 +21,6 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -105,17 +104,18 @@ def fetch_kraken(rep: Report, man: dict, dry: bool, measure: bool = False) -> No
         from kraken import repo as kraken_repo  # the reader's own fetcher
 
         cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory() as tmp:
-            got = Path(kraken_repo.get_model(k["doi"], tmp))
-            if not got.is_absolute():
-                got = Path(tmp) / got
-            if not got.is_file():
-                rep.row("FAIL", "Kraken model", f"kraken fetched no file for {k['doi']}")
-                return
-            if sha256_file(got) != k["sha256"]:
-                rep.row("FAIL", "Kraken model", "downloaded file does not match the pinned sha256; not installed")
-                return
-            shutil.copy2(got, target)
+        # its own new folder beside the cache, left in place afterwards: nothing is deleted (SEC-8)
+        tmp = Path(tempfile.mkdtemp(prefix=".download-", dir=cache))
+        got = Path(kraken_repo.get_model(k["doi"], str(tmp)))
+        if not got.is_absolute():
+            got = tmp / got
+        if not got.is_file():
+            rep.row("FAIL", "Kraken model", f"kraken fetched no file for {k['doi']} (its folder {tmp} is left; nothing deleted)")
+            return
+        if sha256_file(got) != k["sha256"]:
+            rep.row("FAIL", "Kraken model", f"downloaded file does not match the pinned sha256; not installed (it is left at {got}; nothing deleted)")
+            return
+        got.replace(target)  # target is not there (checked above), so nothing is overwritten
     if check_file(rep, "Kraken model", target, k["sha256"], k.get("bytes")):
         rep.row("INFO", "Kraken licence", k.get("attribution", k.get("license", "")))
 

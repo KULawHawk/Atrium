@@ -55,7 +55,7 @@ def test_changed_part_is_refused_and_next_location_used(tmp_path: Path) -> None:
     assert sc.fetch(e["sha256"], 25, "big.bin", dest, cfg, tmp_path, say=rows.append) == "network drive"
     assert any("home" in r and "changed" in r for r in rows)
     assert sc.check_folder(bad, say=lambda *_: None) == 1
-    assert not list(tmp_path.glob("*.joining"))
+    assert not list(tmp_path.glob("*.joining*"))
 
 
 def test_no_copy_matches_returns_none_and_writes_nothing(tmp_path: Path) -> None:
@@ -421,3 +421,171 @@ def test_shipped_config_marks_no_release_until_published() -> None:
     release must now exist, and a missing one is a FAIL (reviewer 3 on #114)."""
     cfg = sc.load_config()
     assert [loc["tag"] for loc in cfg["locations"] if loc.get("until_published")] == []
+
+
+# ---- SEC-8 (no delete of any kind; Decision 50 A covers only same-run scratch test folders) ------------------------
+
+def _fake_release(tmp_path: Path, monkeypatch, data: bytes, max_part: int = 10):
+    """One fake release holding `data`; counts every download so a test can see the home copy was used instead."""
+    monkeypatch.setattr(sc, "_gh_ok", lambda: True)
+    monkeypatch.setattr(sc, "_RELEASE_INDEX", {})
+    src = tmp_path / "rel"
+    f = tmp_path / "orig.bin"
+    f.write_bytes(data)
+    e = sc.split(f, src, max_part)
+    calls: list[str] = []
+
+    def fake_download(repo, tag, nm, out):
+        calls.append(nm)
+        out.write_bytes((src / nm).read_bytes())
+    monkeypatch.setattr(sc, "_gh_download", fake_download)
+    monkeypatch.setattr(sc, "_release_index", lambda repo, tag: json.loads((src / sc.INDEX).read_text(encoding="utf-8")))
+    cfg = _cfg({"name": "home copy", "kind": "folder", "path": "{install_root}/saved"},
+               {"name": "models-v1", "kind": "github_release", "repo": "o/r", "tag": "models-v1"})
+    return cfg, e, calls
+
+
+def test_release_pieces_are_kept_in_the_home_copy_not_a_deleted_temp_folder(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "root"
+    cfg, e, calls = _fake_release(tmp_path, monkeypatch, b"m" * 25)
+    dest = tmp_path / "out" / "w.bin"
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=lambda *_: None) == "models-v1"
+    home = root / "saved"
+    assert sorted(p.name for p in home.iterdir() if p.name != sc.INDEX) == [f"{e['sha256']}.p00{i}" for i in (1, 2, 3)]
+    assert json.loads((home / sc.INDEX).read_text(encoding="utf-8")) == {e["sha256"]: {k: e[k] for k in ("name", "bytes", "parts")}}
+    n = len(calls)
+    dest2 = tmp_path / "out2" / "w.bin"
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest2, cfg, root, say=lambda *_: None) == "home copy"
+    assert len(calls) == n and dest2.read_bytes() == b"m" * 25  # second install: no GitHub download at all
+
+
+def test_a_copy_missing_a_piece_writes_no_partial_file(tmp_path: Path) -> None:
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"q" * 25)
+    store = tmp_path / "store"
+    e = sc.split(big, store, 10)
+    (store / f"{e['sha256']}.p003").rename(tmp_path / "moved-away")
+    rows: list[str] = []
+    dest = tmp_path / "out" / "big.bin"
+    assert sc.fetch(e["sha256"], 25, "big.bin", dest, _cfg({"name": "home", "kind": "folder", "path": str(store)}), tmp_path, say=rows.append) is None
+    assert any("not in this copy" in r for r in rows)
+    assert not dest.parent.exists() or not list(dest.parent.iterdir())
+
+
+def test_a_wrong_join_leaves_its_file_and_says_where(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    store.mkdir()
+    data = b"abc"
+    (store / ("1" * 64)).write_bytes(data)  # stored under a sha256 it does not have: the single-piece join must refuse
+    (store / sc.INDEX).write_text(json.dumps({"1" * 64: {"name": "f", "bytes": 3, "parts": []}}), encoding="utf-8")
+    rows: list[str] = []
+    dest = tmp_path / "out" / "f.bin"
+    assert sc.fetch("1" * 64, 3, "f", dest, _cfg({"name": "home", "kind": "folder", "path": str(store)}), tmp_path, say=rows.append) is None
+    left = list(dest.parent.glob("f.bin.joining-*"))
+    assert len(left) == 1 and left[0].read_bytes() == data and not dest.exists()
+    assert any(str(left[0]) in r and "nothing deleted" in r for r in rows)
+
+
+def test_a_different_file_at_dest_is_set_aside_never_replaced(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    f = tmp_path / "good.bin"
+    f.write_bytes(b"good")
+    e = sc.split(f, store, 10)
+    dest = tmp_path / "out" / "good.bin"
+    dest.parent.mkdir()
+    dest.write_bytes(b"someone else's")
+    assert sc.fetch(e["sha256"], 4, "good.bin", dest, _cfg({"name": "home", "kind": "folder", "path": str(store)}), tmp_path, say=lambda *_: None) == "home"
+    assert dest.read_bytes() == b"good"
+    kept = list(dest.parent.glob("good.bin.kept-*"))
+    assert len(kept) == 1 and kept[0].read_bytes() == b"someone else's"
+
+
+def test_a_wrong_download_from_the_original_site_is_left_and_named(tmp_path: Path, monkeypatch) -> None:
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "urlretrieve", lambda url, to: Path(to).write_bytes(b"not it"))
+    rows: list[str] = []
+    dest = tmp_path / "out" / "x.whl"
+    assert sc.fetch("2" * 64, None, "x.whl", dest, _cfg({"name": "original site", "kind": "origin"}), tmp_path,
+                    origin_url="https://example.invalid/x.whl", say=rows.append) is None
+    left = list(dest.parent.glob("x.whl.download-*"))
+    assert len(left) == 1 and left[0].read_bytes() == b"not it" and not dest.exists()
+    assert any("nothing deleted" in r for r in rows)
+
+
+def test_installer_code_run_on_the_pc_deletes_only_same_run_scratch_test_folders() -> None:
+    """Every delete call left in the code an install runs on the PC is a scratch test folder made in the same run
+    (Decision 50 A). Anything else is a FAIL here: set it aside or leave it, and say where (SEC-8)."""
+    import re
+
+    allowed = {
+        ("install_parts.py", 'shutil.rmtree(envs / f"{name}-test", ignore_errors=True)  # used only for the proof; never left installed (Decision 50 A)'),
+        ("install_parts.py", "shutil.rmtree(env, ignore_errors=True)"),  # _test_env: the folder it made a moment ago failed to install
+    }
+    bad = []
+    pat = re.compile(r"rmtree\(|\.unlink\(|os\.remove\(|os\.rmdir\(|\.rmdir\(|TemporaryDirectory\(|Remove-Item|\brd /s|\bdel ")
+    for name in ("Install-AdAstra.ps1", "Install-Prereqs.ps1", "fetch_code.py", "install_parts.py", "install_finish.py",
+                 "saved_copies.py", "htrlens_models.py", "place_docling_models.py", "Install AdAstra.cmd"):
+        for i, line in enumerate((NESTEGG / name).read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("#")[0] if name.endswith(".py") else line
+            if not pat.search(code):
+                continue
+            if (name, line.strip()) in allowed:
+                continue
+            if name == "saved_copies.py" and _in_func(NESTEGG / name, i, "check_folder"):
+                continue  # `check` only: a read-only verify command, never run by the installer
+            if name == "fetch_code.py" and _in_func(NESTEGG / name, i, "make_bundle"):
+                continue  # make-bundle: run by the release builder, never by the installer
+            if name == "htrlens_models.py" and "measure" in "".join((NESTEGG / name).read_text(encoding="utf-8").splitlines()[max(0, i - 4):i]):
+                continue  # measure mode: run on CI to record the pins, never by the installer
+            bad.append(f"{name}:{i}: {line.strip()}")
+    assert not bad, bad
+
+
+def _in_func(path: Path, lineno: int, func: str) -> bool:
+    import ast
+
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.FunctionDef) and node.name == func and node.lineno <= lineno <= (node.end_lineno or 0):
+            return True
+    return False
+
+
+def test_a_failed_release_download_is_named_and_its_stale_piece_never_reused(tmp_path: Path, monkeypatch) -> None:
+    """Reviewer 3 on #123: gh writes 100 bytes and exits 'no space left'. The row must carry gh's words, the partial
+    must stay under its own .download- name, and the next install must download the piece fresh, not reuse it."""
+    root = tmp_path / "root"
+    data = b"s" * 25
+    cfg, e, _ = _fake_release(tmp_path, monkeypatch, data, max_part=1000)
+    good = sc._gh_download
+
+    def full_disk(repo, tag, nm, out):
+        out.write_bytes(b"x" * 100)
+        return "gh exit 1: write failed: no space left on device"
+    monkeypatch.setattr(sc, "_gh_download", full_disk)
+    rows: list[str] = []
+    dest = tmp_path / "out" / "w.bin"
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=rows.append) is None
+    assert any("no space left on device" in r and "nothing deleted" in r for r in rows), rows
+    home = root / "saved"
+    assert not (home / e["sha256"]).exists() and len(list(home.glob("*.download-*"))) == 1
+    # a stale piece under the final name (an older installer's leftover) is set aside, not reused
+    (home / e["sha256"]).write_bytes(b"x" * 100)
+    monkeypatch.setattr(sc, "_gh_download", good)
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=lambda *_: None) == "models-v1"
+    assert dest.read_bytes() == data and (home / e["sha256"]).read_bytes() == data
+    kept = list(home.glob(f"{e['sha256']}.kept-*"))
+    assert len(kept) == 1 and kept[0].read_bytes() == b"x" * 100
+
+
+def test_too_little_disk_for_the_home_copy_is_a_fail_with_the_numbers(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+    from collections import namedtuple
+
+    root = tmp_path / "root"
+    cfg, e, calls = _fake_release(tmp_path, monkeypatch, b"m" * 25)
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: namedtuple("U", "total used free")(100, 90, 10))
+    rows: list[str] = []
+    assert sc.fetch(e["sha256"], 25, "w.bin", tmp_path / "o" / "w.bin", cfg, root, say=rows.append) is None
+    assert any(r.startswith("FAIL") and "needs about" in r and "GB free" in r for r in rows), rows
+    assert not calls and not (root / "saved").exists()
