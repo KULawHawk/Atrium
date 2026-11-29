@@ -695,3 +695,24 @@ def test_held_counts_linked_bytes_once(tmp_path: Path) -> None:
     os.link(tmp_path / "a", tmp_path / "b")
     (tmp_path / "c").write_bytes(b"y" * 10)
     assert sc.held_bytes([tmp_path]) == 1010
+
+
+def test_the_windows_proof_runs_its_logic_here_and_is_wired_into_the_windows_job(tmp_path: Path, capsys) -> None:
+    """ci_windows_proof.py (coordinator 11/28 11:14 PM: the IN-11 run must not be the first test of new code) runs
+    on the existing nestegg-windows saved-copy-pcc job, before its home copy is built, with no workflow change.
+    Here it runs its logic; the Windows-only needs are SKIP rows. It refuses a folder that is not empty."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ci_windows_proof", NESTEGG / "ci_windows_proof.py")
+    wp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wp)
+    assert wp.main(["--work", str(tmp_path / "w")]) == 0
+    out = capsys.readouterr().out
+    assert out.strip().splitlines()[-1].startswith("NESTEGG-WINPROOF: PASS ")
+    for n in (1, 2, 4, 5, 6, 7, 8, 9):
+        assert f"PASS  {n} " in out
+    assert wp.main(["--work", str(tmp_path / "w")]) == 1  # not empty: nothing overwritten
+    helper = (NESTEGG / "ci_saved_copy_install.py").read_text(encoding="utf-8")
+    assert "if windows_proof(root):\n        return 1" in helper.split("def home(", 1)[1]
+    wf = (NESTEGG.parent.parent / ".github" / "workflows" / "nestegg-windows.yml").read_text(encoding="utf-8")
+    assert "python -I $h home --root $root" in wf.split("  saved-copy-pcc:", 1)[1]
