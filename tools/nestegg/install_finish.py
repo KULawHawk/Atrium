@@ -502,9 +502,12 @@ def doctor_home_copy(rep: Report, lay: Layout) -> None:
     sc = ip._saved_copies()
     home = sc.home_folder(sc.load_config(), lay.root)
     linked, separate, failed = sc.home_report(home, say=print)
+    gaps = sc.placed_report(home, say=print)  # a placed file with no home copy at all (reviewer 3 on #124)
+    if gaps:
+        rep.row("FAIL", "home copy", f"{gaps} installed file(s) have no home copy in {home} (rows above); run the install again with room on that drive")
     if failed:
         rep.row("FAIL", "home copy", f"{failed} file(s) missing or changed in {home} (rows above); take them again from the release")
-    else:
+    elif not gaps:
         rep.row("PASS", "home copy", f"{home}: {linked} linked to the installed files, {separate} separate copies, all match their pins")
 
 

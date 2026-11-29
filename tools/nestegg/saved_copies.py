@@ -195,18 +195,31 @@ def _release_index(repo: str, tag: str) -> dict | None:
 
 def _gh_stream(repo: str, tag: str, nm: str, write) -> str | None:
     """Stream one release asset through `write(bytes)` (gh writes it to stdout with -O -), so a piece never needs a
-    file of its own. None on success, else the reason with gh's own last words."""
+    file of its own. None on success, else the reason with gh's own last words. gh's error text is read on its own
+    thread, and a failed write (a full disk) stops gh at once, so neither pipe can leave this waiting forever."""
+    import threading
+
     proc = subprocess.Popen([shutil.which("gh"), "release", "download", tag, "-R", repo, "-p", nm, "-O", "-"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    err: list[bytes] = []
+    reader = threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)
+    reader.start()
+    failed = None
     try:
         for chunk in iter(lambda: proc.stdout.read(1 << 20), b""):
             write(chunk)
+    except OSError as exc:
+        failed = f"could not write the file ({exc.strerror or exc})"
+        proc.kill()
     finally:
-        err = proc.stderr.read().decode("utf-8", "replace")
+        proc.stdout.close()
         rc = proc.wait()
+        reader.join()
+    if failed:
+        return failed
     if rc == 0:
         return None
-    tail = err.strip().replace("\n", " ")[-200:]
+    tail = b"".join(err).decode("utf-8", "replace").strip().replace("\n", " ")[-200:]
     return f"gh exit {rc}" + (f": {tail}" if tail else "")
 
 
@@ -338,6 +351,48 @@ def _home_index_add(home: Path, sha: str, entry: dict) -> None:
     tmp.replace(idx_path)
 
 
+PLACED = "PLACED.json"  # sha256 -> the places an install put that file; the Doctor checks each has its home copy
+
+
+def _placed_add(home: Path, sha: str, dest: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / PLACED
+    led = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    where = led.setdefault(sha, [])
+    if str(dest) not in where:
+        where.append(str(dest))
+        tmp = _unique(path, "writing")
+        tmp.write_text(json.dumps(led, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(path)
+
+
+def _ensure_home(cfg: dict, install_root: Path, sha: str, dest: Path, name: str, say) -> None:
+    """Every file an install uses has its home copy (HR14), however it got there, an earlier run's placed file
+    included (reviewer 3 on #124: a re-run after "home copy: not made" must not pass silently)."""
+    home = home_folder(cfg, install_root)
+    idx_path = home / INDEX
+    entry = json.loads(idx_path.read_text(encoding="utf-8")).get(sha) if idx_path.is_file() else None
+    stored = entry and all((home / nm).is_file() for nm in asset_names(sha, entry))
+    if not stored:
+        _home_link(home, sha, dest, {"name": name, "bytes": dest.stat().st_size}, say, name)
+    _placed_add(home, sha, dest)
+
+
+def placed_report(home: Path, say=print) -> int:
+    """Files an install placed whose home copy is missing from the home INDEX or its folder. Returns the count."""
+    path = home / PLACED
+    if not path.is_file():
+        return 0
+    idx = json.loads((home / INDEX).read_text(encoding="utf-8")) if (home / INDEX).is_file() else {}
+    gaps = 0
+    for sha, where in sorted(json.loads(path.read_text(encoding="utf-8")).items()):
+        entry = idx.get(sha)
+        if not entry or not all((home / nm).is_file() for nm in asset_names(sha, entry)):
+            gaps += 1
+            say(f"FAIL  {Path(where[0]).name:<28} placed at {where[0]} but has no home copy in {home}")
+    return gaps
+
+
 def _release_exists(repo: str, tag: str) -> bool:
     """False only when GitHub says this release does not exist yet (a newly listed tag before its first publish)."""
     r = subprocess.run([shutil.which("gh"), "release", "view", tag, "-R", repo, "--json", "tagName"],
@@ -347,7 +402,16 @@ def _release_exists(repo: str, tag: str) -> bool:
 
 def fetch(sha: str, size: int | None, name: str, dest: Path, cfg: dict, install_root: Path,
           origin_url: str | None = None, say=print) -> str | None:
-    """Put the file with this sha256 at `dest`. Returns the location name it came from, or None (with rows said)."""
+    """Put the file with this sha256 at `dest`. Returns the location name it came from, or None (with rows said).
+    Whichever way the file arrived, it then has its home copy (option A), checked by the Doctor through PLACED.json."""
+    got = _fetch_any(sha, size, name, dest, cfg, install_root, origin_url, say)
+    if got is not None:
+        _ensure_home(cfg, install_root, sha, dest, name, say)
+    return got
+
+
+def _fetch_any(sha: str, size: int | None, name: str, dest: Path, cfg: dict, install_root: Path,
+               origin_url: str | None, say) -> str | None:
     if dest.is_file() and (size is None or dest.stat().st_size == size) and sha256_file(dest) == sha:
         return "already present"
     for loc in cfg["locations"]:

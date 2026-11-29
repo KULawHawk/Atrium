@@ -460,7 +460,7 @@ def test_release_file_is_streamed_once_and_its_home_copy_is_a_read_only_link(tmp
     assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=lambda *_: None) == "models-v1"
     assert calls == [f"{e['sha256']}.p00{i}" for i in (1, 2, 3)] and dest.read_bytes() == b"m" * 25
     home = root / "saved"
-    assert sorted(p.name for p in home.iterdir()) == sorted([e["sha256"], sc.INDEX])  # no pieces, no temp files
+    assert sorted(p.name for p in home.iterdir()) == sorted([e["sha256"], sc.INDEX, sc.PLACED])  # no pieces, no temp files
     assert os.path.samefile(home / e["sha256"], dest) and dest.stat().st_nlink == 2
     assert not (dest.stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))  # read-only covers both names
     assert json.loads((home / sc.INDEX).read_text(encoding="utf-8")) == {e["sha256"]: {"name": "orig.bin", "bytes": 25, "parts": []}}
@@ -716,3 +716,70 @@ def test_the_windows_proof_runs_its_logic_here_and_is_wired_into_the_windows_job
     assert "if windows_proof(root):\n        return 1" in helper.split("def home(", 1)[1]
     wf = (NESTEGG.parent.parent / ".github" / "workflows" / "nestegg-windows.yml").read_text(encoding="utf-8")
     assert "python -I $h home --root $root" in wf.split("  saved-copy-pcc:", 1)[1]
+
+
+def test_a_full_disk_mid_stream_stops_gh_and_names_the_reason(tmp_path: Path, monkeypatch) -> None:
+    """Reviewer 3 on #124: a write that fails mid-file (disk full) must not leave the installer waiting on gh's
+    pipes. A fake gh writes 64 MB; the second chunk's write fails; gh is stopped and the reason is named."""
+    import sys
+    import threading
+
+    fake = tmp_path / "gh"
+    fake.write_text(f"#!{sys.executable}\nimport sys\nfor _ in range(64):\n    sys.stdout.buffer.write(b'x' * (1 << 20))\n"
+                    "sys.stderr.write('e' * 200000)\n", encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setattr(sc.shutil, "which", lambda name: str(fake))
+    n = [0]
+
+    def write(b: bytes) -> None:
+        n[0] += 1
+        if n[0] == 2:
+            raise OSError(28, "No space left on device")
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(sc._gh_stream("o/r", "t", "x", write)), daemon=True)
+    t.start()
+    t.join(60)
+    assert not t.is_alive(), "_gh_stream is still waiting on gh"
+    assert out == ["could not write the file (No space left on device)"]
+    # gh's own error text larger than a pipe buffer is still read without blocking a successful stream
+    out.clear()
+    t = threading.Thread(target=lambda: out.append(sc._gh_stream("o/r", "t", "x", lambda b: None)), daemon=True)
+    t.start()
+    t.join(60)
+    assert not t.is_alive() and out == [None]
+
+
+def test_a_rerun_gives_an_already_present_file_its_home_copy_or_a_named_fail(tmp_path: Path, monkeypatch) -> None:
+    """Reviewer 3 on #124: after "home copy: not made", a re-run found the placed file "already present" and said
+    nothing. Now the already-present path makes the home copy too, and the Doctor's PLACED check names any gap."""
+    import os
+    import shutil
+    from collections import namedtuple
+
+    root = tmp_path / "root"
+    cfg, e, _ = _fake_release(tmp_path, monkeypatch, b"r" * 25)
+
+    def refuse(a, b):
+        raise OSError(17, "not the same device")
+    real_usage = shutil.disk_usage
+    monkeypatch.setattr(sc.os, "link", refuse)
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: real_usage(p) if "saved" not in str(p) else namedtuple("U", "total used free")(100, 90, 10))
+    rows: list[str] = []
+    dest = tmp_path / "out" / "w.bin"
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=rows.append) == "models-v1"
+    assert any("home copy: not made" in r for r in rows)
+    home = root / "saved"
+    gaps: list[str] = []
+    assert sc.placed_report(home, say=gaps.append) == 1 and str(dest) in gaps[0]
+    # re-run, still no room: the already-present file gets a named FAIL again, never silence
+    rows.clear()
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=rows.append) == "already present"
+    assert any(r.startswith("FAIL") and "home copy: not made" in r for r in rows), rows
+    # re-run with the link allowed: the already-present file is linked into the home copy and the gap closes
+    monkeypatch.undo()
+    (tmp_path / "again").mkdir()
+    cfg, e, _ = _fake_release(tmp_path / "again", monkeypatch, b"r" * 25)
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=lambda *_: None) == "already present"
+    assert os.path.samefile(home / e["sha256"], dest)
+    assert sc.placed_report(home, say=lambda *_: None) == 0
+    assert sc.home_report(home, say=lambda *_: None) == (1, 0, 0)
