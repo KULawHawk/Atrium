@@ -232,3 +232,35 @@ def test_saved_copy_reproduction_must_fail_for_the_pc_reason_not_any_fail() -> N
     assert "-notmatch '^SAVED-COPY-INSTALL: FAIL'" in job
     assert "files built for another Python were taken: .*-cp312-cp312-" in job
     assert "if ($why.Count -lt 1) {" in job and "exit 1 }" in job.split("if ($why.Count -lt 1) {", 1)[1].splitlines()[0]
+
+
+def test_check_and_phase_one_look_for_poppler_in_the_same_places() -> None:
+    """IN-11 self-check 11/28: Check-AdAstra said Poppler was a GAP while phase 1 found winget's per-user copy
+    (25.07.0). A setup check must not disagree with the installer it describes (DEC-18): both search the env
+    variables, PATH (pdftoppm) and the same folders, winget's package folder included."""
+    check = "\n".join(_code_lines(CHECK))
+    prereqs = "\n".join(_code_lines(PREREQS))
+    for text in (check, prereqs):
+        assert "Get-Command pdftoppm" in text
+        assert "Microsoft\\WinGet\\Packages\\oschwartz10612.Poppler*" in text
+        assert "'C:\\poppler*'" in text and "(Join-Path $env:ProgramFiles 'poppler*')" in text
+        assert "-Recurse -Filter 'pdftoppm.exe'" in text
+    assert "unpacks a sha-checked copy" not in check  # phase 1 installs Poppler with winget, not an unzip
+
+
+def test_free_space_is_checked_before_every_phase() -> None:
+    """Reviewer 3, option A condition 6: a named free-space FAIL before each phase, so a low estimate stops between
+    phases with the numbers, never partway through a write. Phase 3 counts linked bytes once (saved_copies held)."""
+    code = "\n".join(_code_lines(NESTEGG / "Install-AdAstra.ps1"))
+    for n in (1, 2, 3, 4):
+        at = code.index(f"Need-Free 'phase {n}'")
+        assert at < code.index(f"=== phase {n} of 4")
+    assert "$Phase3WorstGB - (Held-GB)" in code and "saved_copies.py') held $InstallRoot" in code
+    assert "{0} not started (free space and run again: finished work is kept)" in code
+    assert "if ($DryRun) { return }" in code.split("function Need-Free", 1)[1].split("\n}", 1)[0]
+
+
+def test_doctor_reports_the_home_copy_file_by_file() -> None:
+    code = (NESTEGG / "install_finish.py").read_text(encoding="utf-8")
+    assert "doctor_home_copy(rep, lay)" in code.split("def doctor(rep", 1)[1]
+    assert "sc.home_report(home" in code

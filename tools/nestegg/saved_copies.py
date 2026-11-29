@@ -19,6 +19,7 @@ location is skipped with a row saying so, and the next location is tried.
   python -I saved_copies.py check <folder>                                   (every file in INDEX.json, by hash)
   python -I saved_copies.py pull --to <home-folder> [--only sha,...]          (home copy from the release)
   python -I saved_copies.py fetch <sha256> <dest> --name N [--bytes B] [--root R]  (one file, saved copies only)
+  python -I saved_copies.py held <folder> [...]                              (GB held, linked bytes once)
 Last line of check/pull: SAVED-COPIES: PASS n | FAIL n. Of fetch: SAVED-COPY: PASS <from where> | FAIL
 """
 
@@ -29,6 +30,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -191,46 +193,133 @@ def _release_index(repo: str, tag: str) -> dict | None:
     return _RELEASE_INDEX[key]
 
 
-def _gh_download(repo: str, tag: str, nm: str, out: Path) -> str | None:
-    """Download one release asset to exactly `out`. None on success, else the reason with gh's own last words."""
-    r = subprocess.run([shutil.which("gh"), "release", "download", tag, "-R", repo, "-p", nm, "-O", str(out)],
-                       capture_output=True, text=True, check=False)
-    if r.returncode == 0 and out.is_file():
+def _gh_stream(repo: str, tag: str, nm: str, write) -> str | None:
+    """Stream one release asset through `write(bytes)` (gh writes it to stdout with -O -), so a piece never needs a
+    file of its own. None on success, else the reason with gh's own last words. gh's error text is read on its own
+    thread, and a failed write (a full disk) stops gh at once, so neither pipe can leave this waiting forever."""
+    import threading
+
+    proc = subprocess.Popen([shutil.which("gh"), "release", "download", tag, "-R", repo, "-p", nm, "-O", "-"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    err: list[bytes] = []
+    reader = threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)
+    reader.start()
+    failed = None
+    try:
+        for chunk in iter(lambda: proc.stdout.read(1 << 20), b""):
+            write(chunk)
+    except OSError as exc:
+        failed = f"could not write the file ({exc.strerror or exc})"
+        proc.kill()
+    finally:
+        proc.stdout.close()
+        rc = proc.wait()
+        reader.join()
+    if failed:
+        return failed
+    if rc == 0:
         return None
-    tail = (r.stderr or r.stdout or "").strip().replace("\n", " ")[-200:]
-    return f"gh exit {r.returncode}" + (f": {tail}" if tail else "")
+    tail = b"".join(err).decode("utf-8", "replace").strip().replace("\n", " ")[-200:]
+    return f"gh exit {rc}" + (f": {tail}" if tail else "")
 
 
-def _piece_getter(repo: str, tag: str, home: Path, sha: str, entry: dict):
-    """Pieces of one file from the release, kept in the home copy under their final names. Each is downloaded to its
-    own .download-<time> name, checked against its pin, and only then renamed; a piece already there that fails its
-    check is set aside as .kept-<time> and downloaded fresh, so a stale or partial piece is never reused. Nothing is
-    deleted: a refused download stays under its own name and the reason says where (SEC-8)."""
+def _stream_join(repo: str, tag: str, sha: str, entry: dict, dest: Path) -> str | None:
+    """Option A (IN-11 disk): every piece is streamed straight into one .joining-<time> file beside `dest`, each
+    piece and the whole file hashed on the way, so the bytes are on disk once. A refused file is left under its own
+    name and the reason says where; nothing is deleted (SEC-8)."""
     names = asset_names(sha, entry)
-    wants = {nm: (entry["parts"][i] if entry["parts"] else {"sha256": sha, "bytes": entry["bytes"]}) for i, nm in enumerate(names)}
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _unique(dest, "joining")
+    whole = hashlib.sha256()
+    try:
+        with tmp.open("wb") as out:
+            for i, nm in enumerate(names):
+                want = entry["parts"][i] if entry["parts"] else {"sha256": sha, "bytes": entry["bytes"]}
+                piece, size = hashlib.sha256(), [0]
 
-    def ok(path: Path, want: dict) -> bool:
-        return path.stat().st_size == want["bytes"] and sha256_file(path) == want["sha256"]
+                def write(b: bytes) -> None:
+                    out.write(b)
+                    piece.update(b)
+                    whole.update(b)
+                    size[0] += len(b)
+                problem = _gh_stream(repo, tag, nm, write)
+                if problem is not None:
+                    return f"{nm} could not be taken from release {repo}@{tag} ({problem}; the partial file is left at {tmp}, nothing deleted)"
+                if piece.hexdigest() != want["sha256"] or size[0] != want["bytes"]:
+                    return (f"{CHANGED}part {nm} from release {repo}@{tag} does not match its pinned sha256 "
+                            f"{want['sha256'][:12]}... (the partial file is left at {tmp}, nothing deleted)")
+        if whole.hexdigest() != sha or tmp.stat().st_size != entry["bytes"]:
+            return f"{CHANGED}assembled file sha256 {whole.hexdigest()} is not the pinned {sha} (the joined file is left at {tmp}; nothing deleted)"
+        _into_place(tmp, dest)
+        return None
+    except OSError as exc:
+        left = f"; the partial file is left at {tmp}, nothing deleted" if tmp.exists() else ""
+        return f"could not write {dest} ({exc.strerror or exc}){left}"
 
-    def get(nm: str) -> Path | None:
-        want, p = wants[nm], home / nm
-        if p.is_file():
-            if ok(p, want):
-                return p
-            p.rename(_unique(p, "kept"))  # a stale or partial piece from an earlier run: set aside, never reused
-        tmp = _unique(p, "download")
-        problem = _gh_download(repo, tag, nm, tmp)
-        changed = problem is None and not ok(tmp, want)
-        if changed:
-            problem = f"the downloaded piece does not match its pinned sha256 {want['sha256'][:12]}..."
-        if problem is not None:
-            left = f"; the download is left at {tmp}, nothing deleted" if tmp.exists() else ""
-            get.why[nm] = f"{CHANGED if changed else ''}{nm} could not be taken from release {repo}@{tag} ({problem}{left})"
-            return None
-        tmp.replace(p)
-        return p
-    get.why = {}
-    return get
+
+def _link_whole(src: Path, sha: str, entry: dict, dest: Path) -> str | None:
+    """Place a home-copy file stored whole as a hard link (no second set of bytes), after checking its hash. None on
+    success, else why not (the caller then copies). A different file at `dest` is set aside, never replaced."""
+    if not src.is_file():
+        return f"{src.name} not in this copy"
+    got = sha256_file(src)
+    if got != sha or src.stat().st_size != entry["bytes"]:
+        return f"{CHANGED}the copy in this folder has sha256 {got}, not the pinned {sha}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _unique(dest, "linking")
+    try:
+        os.link(src, tmp)
+    except OSError as exc:
+        return f"could not link ({exc.strerror or exc})"
+    _into_place(tmp, dest)
+    return None
+
+
+def _read_only(path: Path) -> None:
+    """Mark a file read-only. On Windows the attribute belongs to the file's bytes, not to one name, so the placed
+    file and its home-copy link are both covered: a program that tries to write into it fails loudly instead of
+    silently changing the backup. Renaming it (how this installer replaces a file) still works."""
+    os.chmod(path, stat.S_IMODE(path.stat().st_mode) & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+
+
+def _home_link(home: Path, sha: str, dest: Path, entry: dict, say, name: str) -> None:
+    """Keep the home copy of a checked file as a second name for the same bytes (a hard link, same drive), stored
+    whole as <home>/<sha>. A different file already at that name is set aside as .kept-<time>. On another drive, or
+    where links are refused, it is copied instead if the drive has room; otherwise a WARN row says the file has no
+    home copy yet. Nothing is ever deleted (SEC-8)."""
+    home.mkdir(parents=True, exist_ok=True)
+    target = home / sha
+    whole = {"name": entry.get("name", name), "bytes": entry["bytes"], "parts": []}
+    if target.is_file():
+        try:
+            if os.path.samefile(target, dest):
+                return _home_index_add(home, sha, whole)
+        except OSError:
+            pass
+        if target.stat().st_size == entry["bytes"] and sha256_file(target) == sha:
+            return _home_index_add(home, sha, whole)  # a real second copy is already there: keep it
+        target.rename(_unique(target, "kept"))
+    try:
+        os.link(dest, target)
+        how = "linked"
+    except OSError as exc:
+        short = _disk_short(home, entry["bytes"])
+        if short:
+            say(f"FAIL  {name:<28} home copy: not made (hard link not possible: {exc.strerror or exc}; {short}); the placed file is the only copy")
+            return
+        tmp = _unique(target, "copying")
+        shutil.copyfile(dest, tmp)
+        if sha256_file(tmp) != sha:
+            say(f"FAIL  {name:<28} home copy: not made (the copy at {tmp} does not match its pin; left there, nothing deleted)")
+            return
+        tmp.replace(target)
+        how = "copied"
+        say(f"INFO  {name:<28} home copy: separate copy (hard link not possible: {exc.strerror or exc})")
+    try:
+        _read_only(target)
+    except OSError as exc:
+        say(f"WARN  {name:<28} home copy {how}, but could not be marked read-only ({exc.strerror or exc})")
+    _home_index_add(home, sha, whole)
 
 
 def _disk_short(folder: Path, need: int) -> str | None:
@@ -241,7 +330,7 @@ def _disk_short(folder: Path, need: int) -> str | None:
     free = shutil.disk_usage(probe).free
     if free >= need:
         return None
-    return f"{NO_SPACE}needs about {need / 1e9:.1f} GB on {folder} (the pieces plus the joined file), {free / 1e9:.1f} GB free"
+    return f"{NO_SPACE}needs about {need / 1e9:.1f} GB on {folder}, {free / 1e9:.1f} GB free"
 
 
 def home_folder(cfg: dict, install_root: Path) -> Path:
@@ -262,6 +351,48 @@ def _home_index_add(home: Path, sha: str, entry: dict) -> None:
     tmp.replace(idx_path)
 
 
+PLACED = "PLACED.json"  # sha256 -> the places an install put that file; the Doctor checks each has its home copy
+
+
+def _placed_add(home: Path, sha: str, dest: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / PLACED
+    led = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    where = led.setdefault(sha, [])
+    if str(dest) not in where:
+        where.append(str(dest))
+        tmp = _unique(path, "writing")
+        tmp.write_text(json.dumps(led, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(path)
+
+
+def _ensure_home(cfg: dict, install_root: Path, sha: str, dest: Path, name: str, say) -> None:
+    """Every file an install uses has its home copy (HR14), however it got there, an earlier run's placed file
+    included (reviewer 3 on #124: a re-run after "home copy: not made" must not pass silently)."""
+    home = home_folder(cfg, install_root)
+    idx_path = home / INDEX
+    entry = json.loads(idx_path.read_text(encoding="utf-8")).get(sha) if idx_path.is_file() else None
+    stored = entry and all((home / nm).is_file() for nm in asset_names(sha, entry))
+    if not stored:
+        _home_link(home, sha, dest, {"name": name, "bytes": dest.stat().st_size}, say, name)
+    _placed_add(home, sha, dest)
+
+
+def placed_report(home: Path, say=print) -> int:
+    """Files an install placed whose home copy is missing from the home INDEX or its folder. Returns the count."""
+    path = home / PLACED
+    if not path.is_file():
+        return 0
+    idx = json.loads((home / INDEX).read_text(encoding="utf-8")) if (home / INDEX).is_file() else {}
+    gaps = 0
+    for sha, where in sorted(json.loads(path.read_text(encoding="utf-8")).items()):
+        entry = idx.get(sha)
+        if not entry or not all((home / nm).is_file() for nm in asset_names(sha, entry)):
+            gaps += 1
+            say(f"FAIL  {Path(where[0]).name:<28} placed at {where[0]} but has no home copy in {home}")
+    return gaps
+
+
 def _release_exists(repo: str, tag: str) -> bool:
     """False only when GitHub says this release does not exist yet (a newly listed tag before its first publish)."""
     r = subprocess.run([shutil.which("gh"), "release", "view", tag, "-R", repo, "--json", "tagName"],
@@ -271,7 +402,16 @@ def _release_exists(repo: str, tag: str) -> bool:
 
 def fetch(sha: str, size: int | None, name: str, dest: Path, cfg: dict, install_root: Path,
           origin_url: str | None = None, say=print) -> str | None:
-    """Put the file with this sha256 at `dest`. Returns the location name it came from, or None (with rows said)."""
+    """Put the file with this sha256 at `dest`. Returns the location name it came from, or None (with rows said).
+    Whichever way the file arrived, it then has its home copy (option A), checked by the Doctor through PLACED.json."""
+    got = _fetch_any(sha, size, name, dest, cfg, install_root, origin_url, say)
+    if got is not None:
+        _ensure_home(cfg, install_root, sha, dest, name, say)
+    return got
+
+
+def _fetch_any(sha: str, size: int | None, name: str, dest: Path, cfg: dict, install_root: Path,
+               origin_url: str | None, say) -> str | None:
     if dest.is_file() and (size is None or dest.stat().st_size == size) and sha256_file(dest) == sha:
         return "already present"
     for loc in cfg["locations"]:
@@ -286,7 +426,10 @@ def fetch(sha: str, size: int | None, name: str, dest: Path, cfg: dict, install_
             if not entry:
                 say(f"SKIP  {name:<28} {label}: not in this copy")
                 continue
-            why = _join_verified(sha, entry, _folder_get(folder), dest)
+            why = _link_whole(folder / sha, sha, entry, dest) if not entry["parts"] else "stored in pieces"
+            if why is not None and not why.startswith(CHANGED) and (folder / sha).is_file() or entry["parts"]:
+                # pieces, another drive, or links refused: an ordinary checked copy
+                why = _disk_short(dest.parent, entry["bytes"]) or _join_verified(sha, entry, _folder_get(folder), dest)
         elif kind == "github_release":
             if not loc.get("repo"):
                 say(f"SKIP  {name:<28} {label}: release repository not chosen yet (it must be private)")
@@ -300,13 +443,14 @@ def fetch(sha: str, size: int | None, name: str, dest: Path, cfg: dict, install_
                 continue
             # the pieces are downloaded into the home copy and kept there (Decision 30 A home copy; SEC-8: never a
             # temporary folder that is deleted afterwards), so the next install finds them without GitHub
+            # Option A (IN-11 disk, 11/28): pieces are streamed straight into the placed file, then the home copy is
+            # kept as a hard link to the same bytes, so a file needs its size on disk once, not twice
             home = home_folder(cfg, install_root)
-            why = _disk_short(home, 2 * entry["bytes"])
+            why = _disk_short(dest.parent, entry["bytes"])
             if why is None:
-                home.mkdir(parents=True, exist_ok=True)
-                why = _join_verified(sha, entry, _piece_getter(loc["repo"], loc["tag"], home, sha, entry), dest)
+                why = _stream_join(loc["repo"], loc["tag"], sha, entry, dest)
                 if why is None:
-                    _home_index_add(home, sha, entry)
+                    _home_link(home, sha, dest, entry, say, name)
         elif kind == "origin":
             if not origin_url:
                 say(f"SKIP  {name:<28} {label}: no original address recorded")
@@ -319,6 +463,7 @@ def fetch(sha: str, size: int | None, name: str, dest: Path, cfg: dict, install_
                 why = None if got == sha and size in (None, tmp.stat().st_size) else f"{CHANGED}original site sent sha256 {got}"
                 if why is None:
                     _into_place(tmp, dest)
+                    _home_link(home_folder(cfg, install_root), sha, dest, {"name": name, "bytes": dest.stat().st_size}, say, name)
             except OSError as exc:
                 why = f"download failed: {exc}"
             if why is not None and tmp.exists():
@@ -372,12 +517,44 @@ def usable(locations: list[dict], install_root: Path) -> list[str]:
 
 # ---- commands -----------------------------------------------------------------------------------------------------
 
+def home_report(home: Path, say=print) -> tuple[int, int, int]:
+    """The Doctor's home-copy check (reviewer 3, option A condition 1): every file in the home copy is hashed again
+    and named as a link (a second name for bytes an install also uses) or a separate copy. Returns
+    (linked, separate, failed); a missing or changed file is a FAIL row."""
+    idx_path = home / INDEX
+    if not idx_path.is_file():
+        say(f"INFO  {'home copy':<28} no {INDEX} at {home} yet")
+        return 0, 0, 0
+    linked = separate = failed = 0
+    for sha, entry in sorted(json.loads(idx_path.read_text(encoding="utf-8")).items()):
+        for nm, want in zip(asset_names(sha, entry), entry["parts"] or [{"sha256": sha, "bytes": entry["bytes"]}]):
+            f = home / nm
+            if not f.is_file():
+                failed += 1
+                say(f"FAIL  {entry['name']:<28} home copy {nm} is missing")
+            elif f.stat().st_size != want["bytes"] or sha256_file(f) != want["sha256"]:
+                failed += 1
+                say(f"FAIL  {entry['name']:<28} home copy {nm} does not match its pinned sha256 (take it again from the release)")
+            elif f.stat().st_nlink > 1:
+                linked += 1
+                say(f"PASS  {entry['name']:<28} home copy linked (same bytes as the installed file; read-only)")
+            else:
+                separate += 1
+                say(f"PASS  {entry['name']:<28} home copy separate (its own bytes)")
+    return linked, separate, failed
+
+
 def check_folder(folder: Path, say=print) -> int:
     idx = json.loads((folder / INDEX).read_text(encoding="utf-8"))
     fails = 0
     for sha, entry in sorted(idx.items()):
-        with tempfile.TemporaryDirectory() as td:
-            why = _join_verified(sha, entry, _folder_get(folder), Path(td) / "x")
+        if not entry["parts"]:  # stored whole (any size, a linked home file included): hashed where it is, no copy
+            f = folder / sha
+            why = (f"{sha} not in this copy" if not f.is_file() else
+                   None if f.stat().st_size == entry["bytes"] and sha256_file(f) == sha else f"{CHANGED}{sha} changed")
+        else:
+            with tempfile.TemporaryDirectory() as td:
+                why = _join_verified(sha, entry, _folder_get(folder), Path(td) / "x")
         if why:
             fails += 1
             say(f"FAIL  {entry['name']:<28} {why}")
@@ -467,6 +644,25 @@ def fetch_one(sha: str, size: int | None, name: str, dest: Path, cfg: dict, inst
     return 0
 
 
+def held_bytes(folders: list[Path]) -> int:
+    """Bytes the folders hold, each set of bytes counted once however many names (hard links) it has, so the
+    per-phase free-space check is not misled by a home copy linked to the installed files."""
+    seen, total = set(), 0
+    for top in folders:
+        for dirpath, _dirs, files in os.walk(top):
+            for fn in files:
+                try:
+                    st = os.stat(os.path.join(dirpath, fn), follow_symlinks=False)
+                except OSError:
+                    continue
+                key = (st.st_dev, st.st_ino)
+                if st.st_ino and key in seen:
+                    continue
+                seen.add(key)
+                total += st.st_size
+    return total
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -486,7 +682,12 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--name", required=True)
     f.add_argument("--bytes", type=int, default=None)
     f.add_argument("--root", type=Path, default=Path.home() / "AdAstra")
+    h = sub.add_parser("held")  # Install-AdAstra.ps1: GB already held, each set of bytes once
+    h.add_argument("folders", type=Path, nargs="+")
     a = ap.parse_args(argv)
+    if a.cmd == "held":
+        print(f"{held_bytes([x for x in a.folders if x.is_dir()]) / 1024**3:.1f}")
+        return 0
     cfg = load_config()
     if a.cmd == "split":
         e = split(a.file, a.out, a.max_part_bytes or int(cfg["max_part_bytes"]), a.name)

@@ -40,12 +40,40 @@ $holds = @()
 
 function Done([string]$Line, [int]$Code) { Write-Host ''; Write-Host $Line; exit $Code }
 
+# Free space before each phase (reviewer 3, option A condition 6), so a low estimate stops between phases with the
+# numbers, never partway through a write. Phase 3's need is the worst case for a fresh install (models 59.1 GB and
+# wheels 8.1 GB measured, 37 environments 32-45 GB estimated from wheel sizes, the home copy linked to the same
+# bytes) less what this install folder already holds, so a resumed run is not refused for parts it already has.
+$Phase3WorstGB = 115
+function Free-GB {
+    $qual = Split-Path -Qualifier $InstallRoot
+    $d = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='{0}'" -f $qual)
+    return [math]::Round($d.FreeSpace / 1GB, 1)
+}
+function Held-GB {
+    # each set of bytes once: the home copy is linked to the installed files (saved_copies.py held)
+    if (-not (Test-Path -LiteralPath $InstallRoot)) { return 0 }
+    $out = & py -3.13 -I (Join-Path $here 'saved_copies.py') held $InstallRoot 2>$null
+    $gb = 0.0
+    if ($LASTEXITCODE -eq 0 -and [double]::TryParse(("$out").Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$gb)) { return $gb }
+    return 0
+}
+function Need-Free([string]$Phase, [double]$NeedGB) {
+    if ($DryRun) { return }
+    try { $free = Free-GB } catch { Done ("NESTEGG-INSTALL: FAIL - could not read free space on the install drive before {0}; nothing more started" -f $Phase) 1 }
+    if ($free -lt $NeedGB) {
+        Done ("NESTEGG-INSTALL: FAIL - {0} needs about {1} GB free on {2}, {3} GB free; {0} not started (free space and run again: finished work is kept)" -f $Phase, $NeedGB, (Split-Path -Qualifier $InstallRoot), $free) 1
+    }
+    Write-Host ("PASS  free space before {0}: {1} GB free, about {2} GB needed" -f $Phase, $free, $NeedGB)
+}
+
 if ($checkOnly -and $Bundle) { Done 'NESTEGG-INSTALL: FAIL - give -Src (clones already there) or -Bundle (offline code), not both' 1 }
 if ($Customized -and $ReadersOn) { Done 'NESTEGG-INSTALL: FAIL - give -Customized (asks later) or -ReadersOn (given now), not both' 1 }
 if ($Bundle -and -not (Test-Path -LiteralPath (Join-Path $Bundle 'bundle_manifest.json') -PathType Leaf)) {
     Done ("NESTEGG-INSTALL: FAIL - {0} holds no bundle_manifest.json; nothing installed" -f $Bundle) 1
 }
 
+Need-Free 'phase 1' 3
 Write-Host "=== phase 1 of 4: Windows programs ==="
 $p1 = @{ InstallRoot = $InstallRoot }
 if ($DryRun) { $p1.DryRun = $true }
@@ -55,6 +83,7 @@ if ($last1 -ne 'NESTEGG-PREREQS: PASS') {
     Done ("NESTEGG-INSTALL: FAIL - phase 1 ended '{0}'; phase 2 not started" -f $(if ($last1) { $last1 } else { 'with no result line' })) 1
 }
 
+Need-Free 'phase 2' 3
 Write-Host "=== phase 2 of 4: code (the five repos at one release) ==="
 $fc = Join-Path $here 'fetch_code.py'
 if ($checkOnly) {
@@ -72,6 +101,7 @@ elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 2 exit {0} (see the FA
 $missing = $repos | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Src $_) -PathType Container) }
 if ($missing -and -not $DryRun) { Done ("NESTEGG-INSTALL: FAIL - source folders missing in {0}: {1}" -f $Src, ($missing -join ', ')) 1 }
 
+Need-Free 'phase 3' ([math]::Max(5, $Phase3WorstGB - (Held-GB)))
 Write-Host "=== phase 3 of 4: parts ==="
 if ($missing) {
     Write-Host ("TODO  phase 3 dry run not run: the code is not in {0} yet (a dry run downloads nothing)" -f $Src)
@@ -108,6 +138,7 @@ if ($Customized -and -not $DryRun) {
     Write-Host ("  turning ON: {0}" -f $(if ($ReadersOn) { $ReadersOn } else { 'none (all stay OFF)' }))
 }
 
+Need-Free 'phase 4' 2
 Write-Host "=== phase 4 of 4: finish (Settings switches, shortcuts, inventory, start-up) ==="
 $a4 = @('-3.13', '-I', $fin, 'finish', '--root', $InstallRoot)
 if ($ReadersOn) { $a4 += @('--readers-on', $ReadersOn) }

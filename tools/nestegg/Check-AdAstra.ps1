@@ -115,17 +115,19 @@ if (Test-Path -LiteralPath $tessExe) {
 } else { Row 'GAP' 'Tesseract' 'not found; installer adds it (one Windows security box)' }
 
 # --- Poppler ---------------------------------------------------------------------------------
+# The same search as Install-Prereqs.ps1 Find-Poppler (env variables, PATH, then the folders winget and a hand unzip
+# use), so the check and phase 1 cannot disagree (IN-11 self-check 11/28: this check missed winget's per-user copy).
 $pop = $null
-foreach ($c in @($env:CONCLAVE_POPPLER_BIN, $env:CONCLAVE_POPPLER_DIR)) { if ($c -and (Test-Path -LiteralPath (Join-Path $c 'pdftoppm.exe'))) { $pop = $c } }
+foreach ($c in @($env:CONCLAVE_POPPLER_BIN, $env:CONCLAVE_POPPLER_DIR)) { if (-not $pop -and $c -and (Test-Path -LiteralPath (Join-Path $c 'pdftoppm.exe'))) { $pop = $c } }
+if (-not $pop) { $g = Get-Command pdftoppm -ErrorAction SilentlyContinue; if ($g) { $pop = Split-Path -Parent $g.Source } }
 if (-not $pop) {
-    foreach ($pat in @('C:\poppler*', 'C:\Program Files\poppler*', (Join-Path $InstallRoot 'tools\poppler*'))) {
-        Get-ChildItem -Path $pat -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-            $b = Join-Path $_.FullName 'Library\bin'
-            if (-not $pop -and (Test-Path -LiteralPath (Join-Path $b 'pdftoppm.exe'))) { $pop = $b }
-        }
+    foreach ($r in @('C:\poppler*', (Join-Path $env:ProgramFiles 'poppler*'),
+                     (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\oschwartz10612.Poppler*'))) {
+        $hit = Get-ChildItem -Path $r -Recurse -Filter 'pdftoppm.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $pop -and $hit) { $pop = $hit.DirectoryName }
     }
 }
-if ($pop) { Row 'PASS' 'Poppler' $pop } else { Row 'GAP' 'Poppler' 'not found; installer unpacks a sha-checked copy under the install folder (no admin)' }
+if ($pop) { Row 'PASS' 'Poppler' $pop } else { Row 'GAP' 'Poppler' 'not found; installer adds it with winget, per user (no Windows security box)' }
 
 # --- MuPDF mutool (Hierarchy reader) ---------------------------------------------------------
 # Locked to 1.23.0 (Decision 174 B): the installer's own saved-copy folder first, then PATH. Read-only: runs mutool -v.

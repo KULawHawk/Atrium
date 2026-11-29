@@ -7,7 +7,8 @@ location) holding EVERY Windows file the lists name, cp312 and cp313 alike, down
 the measured sha256, then runs the installer's own locked_install for each list into a fresh environment of THIS
 interpreter, followed by pip check.
 
-  python -I ci_saved_copy_install.py home    --root <dir> [--lists a,b]             (build the home copy)
+  python -I ci_saved_copy_install.py home    --root <dir> [--lists a,b]             (build the home copy; on Windows,
+                                                                                   ci_windows_proof.py runs first)
   python -I ci_saved_copy_install.py install --root <dir> --installer <install_parts.py> [--lists a,b] [--tag t]
 Last line of install: SAVED-COPY-INSTALL: PASS n | FAIL n (exit 0 / 1). The home copy is never a release.
 """
@@ -52,7 +53,27 @@ def lines_for(ip, list_name: str) -> list[str]:
     return lines
 
 
+def windows_proof(root: Path) -> int:
+    """Option A on a real NTFS disk before anything else in this job (coordinator 11/28 11:14 PM CT: the IN-11 run
+    must not be the first test of new code): ci_windows_proof.py, with a real cross-drive refusal when the system
+    drive differs from the work folder's drive (runners keep their work on D:)."""
+    import os
+    if os.name != "nt":
+        return 0
+    work = root.parent / "nestegg-winproof"
+    cmd = [sys.executable, "-I", str(HERE / "ci_windows_proof.py"), "--work", str(work)]
+    sysdrive = Path(os.environ.get("SystemDrive", "C:") + "\\")
+    if work.drive.lower() != sysdrive.drive.lower():
+        cmd += ["--other-drive", str(sysdrive / "nestegg-winproof-other")]
+    rc = subprocess.run(cmd).returncode
+    if rc:
+        print("FAIL: ci_windows_proof.py (NESTEGG-WINPROOF above); the home copy was not built")
+    return rc
+
+
 def home(root: Path, lists: list[str]) -> int:
+    if windows_proof(root):
+        return 1
     ip = load(HERE / "install_parts.py", "install_parts")
     sc = ip._saved_copies()
     names = ip.saved_file_names()

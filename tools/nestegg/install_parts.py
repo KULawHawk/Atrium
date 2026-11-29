@@ -404,11 +404,17 @@ def saved_file_names() -> dict[str, str]:
     return out
 
 
+HOME_GAPS: list[str] = []  # files placed this run whose home copy could not be made (option A fallback refused)
+
+
 def _saved_say(m: str, fh) -> None:
     """Every saved-copy line goes to the part's log; a copy whose bytes changed is also a WARN row on screen
     (Jake's no-silent-failure rule): the install still goes on from the next copy, but nobody misses it."""
     fh.write(m + "\n")
-    if m.startswith("WARN"):
+    if "home copy: not made" in m:  # the install goes on, but a file without its home copy is never quiet (HR14)
+        HOME_GAPS.append(m[6:].split()[0])
+        print(f"{'FAIL':<5} {'home copy':<30} {m[6:].strip()}", flush=True)
+    elif m.startswith("WARN"):
         print(f"{'WARN':<5} {'saved copy changed':<30} {m[6:].strip()}", flush=True)
 
 
@@ -1778,6 +1784,9 @@ def main(argv: list[str] | None = None) -> int:
         turn_on_reader_envs(rep, record, a.envs, parts, a.dry_run)
     if not only or only & {"workbench", "reviewconsole"}:
         locutus_capture(rep, a.envs, INSTALL_ROOT["root"], a.dry_run)
+    if HOME_GAPS:
+        rep.row("FAIL", "home copy", f"{len(HOME_GAPS)} placed file(s) have no home copy (FAIL rows above, e.g. "
+                                     f"{', '.join(HOME_GAPS[:3])}); free space on the home copy's drive and run again")
     counts = f"HOLD {rep.holds}, PASS {rep.passes}"
     if rep.fails:
         print(f"NESTEGG-PARTS: FAIL {rep.fails}, {counts}")
