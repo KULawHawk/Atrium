@@ -435,29 +435,43 @@ def _fake_release(tmp_path: Path, monkeypatch, data: bytes, max_part: int = 10):
     e = sc.split(f, src, max_part)
     calls: list[str] = []
 
-    def fake_download(repo, tag, nm, out):
+    def fake_stream(repo, tag, nm, write):  # gh release download -O - : the piece's bytes, in chunks
         calls.append(nm)
-        out.write_bytes((src / nm).read_bytes())
-    monkeypatch.setattr(sc, "_gh_download", fake_download)
+        data = (src / nm).read_bytes()
+        for i in range(0, len(data), 4):
+            write(data[i:i + 4])
+    monkeypatch.setattr(sc, "_gh_stream", fake_stream)
     monkeypatch.setattr(sc, "_release_index", lambda repo, tag: json.loads((src / sc.INDEX).read_text(encoding="utf-8")))
     cfg = _cfg({"name": "home copy", "kind": "folder", "path": "{install_root}/saved"},
                {"name": "models-v1", "kind": "github_release", "repo": "o/r", "tag": "models-v1"})
     return cfg, e, calls
 
 
-def test_release_pieces_are_kept_in_the_home_copy_not_a_deleted_temp_folder(tmp_path: Path, monkeypatch) -> None:
+def test_release_file_is_streamed_once_and_its_home_copy_is_a_read_only_link(tmp_path: Path, monkeypatch) -> None:
+    """Option A (IN-11 disk, reviewer 3 conditions 1, 4, 5): the pieces stream straight into the placed file, each
+    piece and the whole file hashed; only then is the home copy made, as a second name for the same bytes, stored
+    whole (parts []) and read-only. The next install takes it from the home copy with no GitHub download."""
+    import os
+    import stat
+
     root = tmp_path / "root"
     cfg, e, calls = _fake_release(tmp_path, monkeypatch, b"m" * 25)
     dest = tmp_path / "out" / "w.bin"
     assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=lambda *_: None) == "models-v1"
+    assert calls == [f"{e['sha256']}.p00{i}" for i in (1, 2, 3)] and dest.read_bytes() == b"m" * 25
     home = root / "saved"
-    assert sorted(p.name for p in home.iterdir() if p.name != sc.INDEX) == [f"{e['sha256']}.p00{i}" for i in (1, 2, 3)]
-    assert json.loads((home / sc.INDEX).read_text(encoding="utf-8")) == {e["sha256"]: {k: e[k] for k in ("name", "bytes", "parts")}}
+    assert sorted(p.name for p in home.iterdir()) == sorted([e["sha256"], sc.INDEX])  # no pieces, no temp files
+    assert os.path.samefile(home / e["sha256"], dest) and dest.stat().st_nlink == 2
+    assert not (dest.stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))  # read-only covers both names
+    assert json.loads((home / sc.INDEX).read_text(encoding="utf-8")) == {e["sha256"]: {"name": "orig.bin", "bytes": 25, "parts": []}}
+    assert not list(dest.parent.glob("*.joining-*"))
     n = len(calls)
     dest2 = tmp_path / "out2" / "w.bin"
     assert sc.fetch(e["sha256"], 25, "w.bin", dest2, cfg, root, say=lambda *_: None) == "home copy"
-    assert len(calls) == n and dest2.read_bytes() == b"m" * 25  # second install: no GitHub download at all
-
+    assert len(calls) == n and dest2.read_bytes() == b"m" * 25 and os.path.samefile(dest2, dest)
+    assert sc.check_folder(home, say=lambda *_: None) == 0
+    rows: list[str] = []
+    assert sc.home_report(home, say=rows.append) == (1, 0, 0) and "linked" in rows[0]
 
 def test_a_copy_missing_a_piece_writes_no_partial_file(tmp_path: Path) -> None:
     big = tmp_path / "big.bin"
@@ -473,18 +487,34 @@ def test_a_copy_missing_a_piece_writes_no_partial_file(tmp_path: Path) -> None:
 
 
 def test_a_wrong_join_leaves_its_file_and_says_where(tmp_path: Path) -> None:
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"j" * 25)
+    store = tmp_path / "store"
+    e = sc.split(big, store, 10)  # every piece matches its own pin, but the INDEX names another whole-file sha256
+    idx = {"1" * 64: {"name": "f", "bytes": 25, "parts": e["parts"]}}
+    for i in (1, 2, 3):
+        (store / f"{e['sha256']}.p00{i}").rename(store / f"{'1' * 64}.p00{i}")
+    (store / sc.INDEX).write_text(json.dumps(idx), encoding="utf-8")
+    rows: list[str] = []
+    dest = tmp_path / "out" / "f.bin"
+    assert sc.fetch("1" * 64, 25, "f", dest, _cfg({"name": "home", "kind": "folder", "path": str(store)}), tmp_path, say=rows.append) is None
+    left = list(dest.parent.glob("f.bin.joining-*"))
+    assert len(left) == 1 and left[0].read_bytes() == b"j" * 25 and not dest.exists()
+    assert any(str(left[0]) in r and "nothing deleted" in r for r in rows)
+
+
+def test_a_changed_whole_home_file_is_a_warn_and_is_neither_linked_nor_copied(tmp_path: Path) -> None:
     store = tmp_path / "store"
     store.mkdir()
-    data = b"abc"
-    (store / ("1" * 64)).write_bytes(data)  # stored under a sha256 it does not have: the single-piece join must refuse
+    (store / ("1" * 64)).write_bytes(b"abc")  # stored whole under a sha256 it does not have
     (store / sc.INDEX).write_text(json.dumps({"1" * 64: {"name": "f", "bytes": 3, "parts": []}}), encoding="utf-8")
     rows: list[str] = []
     dest = tmp_path / "out" / "f.bin"
     assert sc.fetch("1" * 64, 3, "f", dest, _cfg({"name": "home", "kind": "folder", "path": str(store)}), tmp_path, say=rows.append) is None
-    left = list(dest.parent.glob("f.bin.joining-*"))
-    assert len(left) == 1 and left[0].read_bytes() == data and not dest.exists()
-    assert any(str(left[0]) in r and "nothing deleted" in r for r in rows)
-
+    assert any(r.startswith("WARN") and "not the pinned" in r for r in rows), rows
+    assert not dest.parent.exists() or not list(dest.parent.iterdir())
+    assert sc.check_folder(store, say=rows.append) == 1
+    assert sc.home_report(store, say=rows.append) == (0, 0, 1)
 
 def test_a_different_file_at_dest_is_set_aside_never_replaced(tmp_path: Path) -> None:
     store = tmp_path / "store"
@@ -553,32 +583,99 @@ def _in_func(path: Path, lineno: int, func: str) -> bool:
 
 def test_a_failed_release_download_is_named_and_its_stale_piece_never_reused(tmp_path: Path, monkeypatch) -> None:
     """Reviewer 3 on #123: gh writes 100 bytes and exits 'no space left'. The row must carry gh's words, the partial
-    must stay under its own .download- name, and the next install must download the piece fresh, not reuse it."""
+    must stay under its own name, and a stale file under the home copy's final name is set aside, never reused."""
+    import os
+
     root = tmp_path / "root"
     data = b"s" * 25
     cfg, e, _ = _fake_release(tmp_path, monkeypatch, data, max_part=1000)
-    good = sc._gh_download
+    good = sc._gh_stream
 
-    def full_disk(repo, tag, nm, out):
-        out.write_bytes(b"x" * 100)
+    def full_disk(repo, tag, nm, write):
+        write(b"x" * 100)
         return "gh exit 1: write failed: no space left on device"
-    monkeypatch.setattr(sc, "_gh_download", full_disk)
+    monkeypatch.setattr(sc, "_gh_stream", full_disk)
     rows: list[str] = []
     dest = tmp_path / "out" / "w.bin"
     assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=rows.append) is None
     assert any("no space left on device" in r and "nothing deleted" in r for r in rows), rows
+    left = list(dest.parent.glob("w.bin.joining-*"))
+    assert len(left) == 1 and left[0].read_bytes() == b"x" * 100 and not dest.exists()
     home = root / "saved"
-    assert not (home / e["sha256"]).exists() and len(list(home.glob("*.download-*"))) == 1
-    # a stale piece under the final name (an older installer's leftover) is set aside, not reused
+    assert not (home / e["sha256"]).exists()
+    # a stale file under the home copy's final name (an older installer's leftover) is set aside, not reused
+    home.mkdir(parents=True)
     (home / e["sha256"]).write_bytes(b"x" * 100)
-    monkeypatch.setattr(sc, "_gh_download", good)
+    monkeypatch.setattr(sc, "_gh_stream", good)
     assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=lambda *_: None) == "models-v1"
-    assert dest.read_bytes() == data and (home / e["sha256"]).read_bytes() == data
+    assert dest.read_bytes() == data and os.path.samefile(home / e["sha256"], dest)
     kept = list(home.glob(f"{e['sha256']}.kept-*"))
     assert len(kept) == 1 and kept[0].read_bytes() == b"x" * 100
 
 
-def test_too_little_disk_for_the_home_copy_is_a_fail_with_the_numbers(tmp_path: Path, monkeypatch) -> None:
+def test_a_changed_streamed_piece_is_refused_and_left_named(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "root"
+    cfg, e, _ = _fake_release(tmp_path, monkeypatch, b"p" * 25)
+    monkeypatch.setattr(sc, "_gh_stream", lambda repo, tag, nm, write: write(b"q" * 10))
+    rows: list[str] = []
+    dest = tmp_path / "out" / "w.bin"
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=rows.append) is None
+    assert any(r.startswith("WARN") and "p001" in r and "does not match" in r and "nothing deleted" in r for r in rows), rows
+    assert not dest.exists() and len(list(dest.parent.glob("w.bin.joining-*"))) == 1
+    assert not (root / "saved").exists()
+
+
+def test_link_refused_makes_a_named_separate_copy_or_a_named_fail(tmp_path: Path, monkeypatch) -> None:
+    """Reviewer 3 condition 2: another drive, FAT/exFAT or a share refuses the hard link. With room, a real copy
+    is made and named; without room, a FAIL row names the file. A missing home copy never passes quietly."""
+    import os
+    import shutil
+    from collections import namedtuple
+
+    def no_link(a, b):
+        raise OSError(17, "The system cannot move the file to a different disk drive")
+    root = tmp_path / "root"
+    cfg, e, _ = _fake_release(tmp_path, monkeypatch, b"c" * 25)
+    monkeypatch.setattr(sc.os, "link", no_link)
+    rows: list[str] = []
+    dest = tmp_path / "out" / "w.bin"
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=rows.append) == "models-v1"
+    home = root / "saved"
+    assert (home / e["sha256"]).read_bytes() == b"c" * 25 and not os.path.samefile(home / e["sha256"], dest)
+    assert any(r.startswith("INFO") and "separate copy (hard link not possible" in r for r in rows), rows
+    assert sc.home_report(home, say=lambda *_: None) == (0, 1, 0)
+    # no room for the copy on the home drive: a FAIL row, and no INDEX entry claims a file that is not there
+    root2 = tmp_path / "root2"
+    real = shutil.disk_usage
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: real(p) if "root2" not in str(p) else namedtuple("U", "total used free")(100, 90, 10))
+    rows = []
+    dest2 = tmp_path / "out2" / "w.bin"
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest2, cfg, root2, say=rows.append) == "models-v1"
+    assert dest2.read_bytes() == b"c" * 25
+    assert any(r.startswith("FAIL") and "home copy: not made" in r and "hard link not possible" in r for r in rows), rows
+    assert not (root2 / "saved" / sc.INDEX).exists()
+
+
+def test_a_whole_home_file_over_2_gib_is_read_by_the_folder_reader_and_check(tmp_path: Path) -> None:
+    """Reviewer 3 condition 5: a linked home file is one whole entry (parts []), larger than any release piece."""
+    import os
+
+    big = 2 * 1024**3 + 7
+    home = tmp_path / "saved"
+    home.mkdir()
+    f = home / "tmp.bin"
+    with f.open("wb") as fh:  # sparse: no real 2 GiB written
+        fh.truncate(big)
+    sha = sc.sha256_file(f)
+    f.rename(home / sha)
+    (home / sc.INDEX).write_text(json.dumps({sha: {"name": "big.safetensors", "bytes": big, "parts": []}}), encoding="utf-8")
+    assert sc.check_folder(home, say=lambda *_: None) == 0
+    dest = tmp_path / "out" / "big.safetensors"
+    assert sc.fetch(sha, big, "big.safetensors", dest, _cfg({"name": "home", "kind": "folder", "path": str(home)}),
+                    tmp_path, say=lambda *_: None) == "home"
+    assert os.path.samefile(dest, home / sha) and dest.stat().st_size == big
+
+def test_too_little_disk_for_the_file_is_a_fail_with_the_numbers(tmp_path: Path, monkeypatch) -> None:
     import shutil
     from collections import namedtuple
 
@@ -589,3 +686,12 @@ def test_too_little_disk_for_the_home_copy_is_a_fail_with_the_numbers(tmp_path: 
     assert sc.fetch(e["sha256"], 25, "w.bin", tmp_path / "o" / "w.bin", cfg, root, say=rows.append) is None
     assert any(r.startswith("FAIL") and "needs about" in r and "GB free" in r for r in rows), rows
     assert not calls and not (root / "saved").exists()
+
+
+def test_held_counts_linked_bytes_once(tmp_path: Path) -> None:
+    import os
+
+    (tmp_path / "a").write_bytes(b"x" * 1000)
+    os.link(tmp_path / "a", tmp_path / "b")
+    (tmp_path / "c").write_bytes(b"y" * 10)
+    assert sc.held_bytes([tmp_path]) == 1010

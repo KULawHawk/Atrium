@@ -497,6 +497,17 @@ def doctor_reader_record(rep: Report, lay: Layout) -> None:
         rep.row("WARN", "readers not installed", ", ".join(notok))
 
 
+def doctor_home_copy(rep: Report, lay: Layout) -> None:
+    """Every home-copy file hashed again, each named linked or separate (reviewer 3, option A condition 1)."""
+    sc = ip._saved_copies()
+    home = sc.home_folder(sc.load_config(), lay.root)
+    linked, separate, failed = sc.home_report(home, say=print)
+    if failed:
+        rep.row("FAIL", "home copy", f"{failed} file(s) missing or changed in {home} (rows above); take them again from the release")
+    else:
+        rep.row("PASS", "home copy", f"{home}: {linked} linked to the installed files, {separate} separate copies, all match their pins")
+
+
 def doctor(rep: Report, lay: Layout, shell=None) -> None:
     shell = shell or SHELL
     pins, probs = fc.load_pins(fc.PINS)
@@ -514,6 +525,8 @@ def doctor(rep: Report, lay: Layout, shell=None) -> None:
     else:
         rep.row("PASS", "parts", f"all {len(parts)} have a verified environment")
     doctor_reader_record(rep, lay)
+    print("--- home copy")
+    doctor_home_copy(rep, lay)
     print("--- settings")
     names, prob = switch_names(lay)
     if names is None:

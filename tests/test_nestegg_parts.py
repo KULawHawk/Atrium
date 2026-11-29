@@ -2202,3 +2202,18 @@ def test_model_wheels_go_in_before_pip_check(tmp_path: Path, monkeypatch) -> Non
     src = (NESTEGG / "install_parts.py").read_text(encoding="utf-8")
     body = src[src.index("def _build_env("):]
     assert body.index("model_wheels_before_check(") < body.index('"pip", "check"')
+
+
+def test_a_missing_home_copy_is_a_fail_row_on_screen_and_counted(capsys, tmp_path: Path) -> None:
+    """Option A fallback refused (no room for a separate copy): the line reaches the screen as FAIL and is kept for
+    the end-of-phase FAIL row, never only in the part's log (HR14, reviewer 3 condition 2)."""
+    m = _mod()
+    with (tmp_path / "log.txt").open("w", encoding="utf-8") as fh:
+        m._saved_say("FAIL  x/w.safetensors             home copy: not made (hard link not possible: no; not enough disk)", fh)
+        m._saved_say("INFO  x/y.bin                     home copy: separate copy (hard link not possible: no)", fh)
+    out = capsys.readouterr().out
+    assert out.startswith("FAIL  home copy") and "x/w.safetensors" in out and "x/y.bin" not in out
+    assert m.HOME_GAPS == ["x/w.safetensors"]
+    assert "home copy: not made" in (tmp_path / "log.txt").read_text(encoding="utf-8")
+    src = (NESTEGG / "install_parts.py").read_text(encoding="utf-8")
+    assert src.index('rep.row("FAIL", "home copy"') < src.index('counts = f"HOLD {rep.holds}')
