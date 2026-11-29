@@ -2,12 +2,12 @@
  "schema": 1,
  "release": "RC-1-draft",
  "status": "draft",
- "about": "The commits the installer puts in <InstallRoot>\\src (fetch_code.py). 'draft' = the main heads read 2026-11-24 3:45 AM CT, NOT a tested release: an install from them ends HOLD. Only Jake's RC manifest (go-live, overnight C-3) may change status to 'tested', with the SHAs it tested.",
+ "about": "The commits the installer puts in <InstallRoot>\\src (fetch_code.py). 'draft' = the main heads read 2026-11-28 10:25 PM CT (refreshed for the IN-11 PC install: the 11/24 heads predate the Doctor and phase 4), NOT a tested release: an install from them ends HOLD. Only Jake's RC manifest (go-live, overnight C-3) may change status to 'tested', with the SHAs it tested.",
  "repos": {
-  "Conclave": {"repo": "KULawHawk/Conclave", "commit": "cb36f82b915d69e785a5d30adf0264212eafd9e0"},
-  "locutus": {"repo": "KULawHawk/Locutus", "commit": "cc5d8b4f87a6bc8ad6c5e6d4ea182d57e56a64ec"},
-  "sequoia": {"repo": "KULawHawk/Sequoia", "commit": "e05690d2b316f3aa3a0f05852dab309efcaadfce"},
-  "obsidian": {"repo": "KULawHawk/Obsidian", "commit": "a95747a3e039e94cc89f53167887e8113b42e99a"},
-  "atrium": {"repo": "KULawHawk/Atrium", "commit": "50b0ecd8328d7a34cb9471972e0026e64e63c5a2"}
+  "Conclave": {"repo": "KULawHawk/Conclave", "commit": "0ad48a4b24807771726c1c2c10fdb76fab2e4a06"},
+  "locutus": {"repo": "KULawHawk/Locutus", "commit": "82053c5e051595eeb9d410c2887e10e639f2c7a0"},
+  "sequoia": {"repo": "KULawHawk/Sequoia", "commit": "b487fd742460ae6301e0caaf0576c325a50c159b"},
+  "obsidian": {"repo": "KULawHawk/Obsidian", "commit": "fe64a3752aabb401dacba27f0dd0b1f8656019e5"},
+  "atrium": {"repo": "KULawHawk/Atrium", "commit": "39a67ebb37f768f4cbcc4f0cfac3224af9442851"}
  }
 }
