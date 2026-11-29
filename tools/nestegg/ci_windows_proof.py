@@ -195,7 +195,7 @@ def proof(work: Path, other: Path | None, r: Rows) -> None:
 def ps_lines(work: Path, r: Rows) -> None:
     """Install-AdAstra.ps1's own Free-GB / Held-GB / Need-Free text, cut out of the file and run as written."""
     src = (HERE / "Install-AdAstra.ps1").read_text(encoding="utf-8")
-    m = re.search(r"(?ms)^function Done.*?^\}\n.*?^\$Phase3WorstGB = \d+\n(.*?^function Need-Free.*?^\}\n)", src)
+    m = re.search(r"(?ms)^\$Phase3WorstGB = \d+\n(.*?^function Need-Free.*?^\}\n)", src)
     if not m:
         r.row("FAIL", "10 free-space lines (PowerShell)", "could not find the functions in Install-AdAstra.ps1")
         return
