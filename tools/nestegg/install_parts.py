@@ -334,7 +334,14 @@ def _test_env(rep: Report, part: dict, repo: Path, envs: Path, log: Path, done: 
     if env.exists() and not (env / TEST_ENV_MARK).is_file():  # Decision 50 A: only a folder this installer made is removed
         rep.row("HOLD", name, f"{done}; {status}; {env} already exists and was not made by this installer; left untouched")
         return None
-    shutil.rmtree(env, ignore_errors=True)  # an earlier run's own scratch test folder (it carries the marker)
+    if env.exists():  # an earlier run's own scratch test folder: set aside, never removed (SEC-8, Decision 50 A: same run only)
+        aside = env.with_name(f"{env.name}.kept-{time.strftime('%Y%m%d-%H%M%S')}")
+        try:
+            env.rename(aside)
+        except OSError as exc:
+            rep.row("HOLD", name, f"{done}; {status}; an earlier run's test folder {env} could not be set aside ({exc.strerror or exc}; close any program using it)")
+            return None
+        rep.row("INFO", name, f"an earlier run's scratch test folder is kept at {aside.name} (nothing deleted)")
     base = base_python(part["python"])
     if base is None or run(base + ["-m", "venv", env], log):
         rep.row("HOLD", name, f"{done}; {status}; could not create its test environment (see {log})")
