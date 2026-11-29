@@ -435,16 +435,11 @@ def _fake_release(tmp_path: Path, monkeypatch, data: bytes, max_part: int = 10):
     e = sc.split(f, src, max_part)
     calls: list[str] = []
 
-    def fake_get(repo, tag, scratch):
-        def get(nm):
-            p = scratch / nm
-            if p.is_file():
-                return p
-            calls.append(nm)
-            p.write_bytes((src / nm).read_bytes())
-            return p
-        return get
-    monkeypatch.setattr(sc, "_release_get", fake_get)
+    def fake_download(repo, tag, nm, out):
+        calls.append(nm)
+        out.write_bytes((src / nm).read_bytes())
+    monkeypatch.setattr(sc, "_gh_download", fake_download)
+    monkeypatch.setattr(sc, "_release_index", lambda repo, tag: json.loads((src / sc.INDEX).read_text(encoding="utf-8")))
     cfg = _cfg({"name": "home copy", "kind": "folder", "path": "{install_root}/saved"},
                {"name": "models-v1", "kind": "github_release", "repo": "o/r", "tag": "models-v1"})
     return cfg, e, calls
@@ -554,3 +549,43 @@ def _in_func(path: Path, lineno: int, func: str) -> bool:
         if isinstance(node, ast.FunctionDef) and node.name == func and node.lineno <= lineno <= (node.end_lineno or 0):
             return True
     return False
+
+
+def test_a_failed_release_download_is_named_and_its_stale_piece_never_reused(tmp_path: Path, monkeypatch) -> None:
+    """Reviewer 3 on #123: gh writes 100 bytes and exits 'no space left'. The row must carry gh's words, the partial
+    must stay under its own .download- name, and the next install must download the piece fresh, not reuse it."""
+    root = tmp_path / "root"
+    data = b"s" * 25
+    cfg, e, _ = _fake_release(tmp_path, monkeypatch, data, max_part=1000)
+    good = sc._gh_download
+
+    def full_disk(repo, tag, nm, out):
+        out.write_bytes(b"x" * 100)
+        return "gh exit 1: write failed: no space left on device"
+    monkeypatch.setattr(sc, "_gh_download", full_disk)
+    rows: list[str] = []
+    dest = tmp_path / "out" / "w.bin"
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=rows.append) is None
+    assert any("no space left on device" in r and "nothing deleted" in r for r in rows), rows
+    home = root / "saved"
+    assert not (home / e["sha256"]).exists() and len(list(home.glob("*.download-*"))) == 1
+    # a stale piece under the final name (an older installer's leftover) is set aside, not reused
+    (home / e["sha256"]).write_bytes(b"x" * 100)
+    monkeypatch.setattr(sc, "_gh_download", good)
+    assert sc.fetch(e["sha256"], 25, "w.bin", dest, cfg, root, say=lambda *_: None) == "models-v1"
+    assert dest.read_bytes() == data and (home / e["sha256"]).read_bytes() == data
+    kept = list(home.glob(f"{e['sha256']}.kept-*"))
+    assert len(kept) == 1 and kept[0].read_bytes() == b"x" * 100
+
+
+def test_too_little_disk_for_the_home_copy_is_a_fail_with_the_numbers(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+    from collections import namedtuple
+
+    root = tmp_path / "root"
+    cfg, e, calls = _fake_release(tmp_path, monkeypatch, b"m" * 25)
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: namedtuple("U", "total used free")(100, 90, 10))
+    rows: list[str] = []
+    assert sc.fetch(e["sha256"], 25, "w.bin", tmp_path / "o" / "w.bin", cfg, root, say=rows.append) is None
+    assert any(r.startswith("FAIL") and "needs about" in r and "GB free" in r for r in rows), rows
+    assert not calls and not (root / "saved").exists()

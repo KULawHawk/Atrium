@@ -94,6 +94,7 @@ def split(src: Path, out: Path, max_part_bytes: int, name: str | None = None) ->
     return {"sha256": whole, **entry}
 
 
+NO_SPACE = "not enough disk: "  # prefix of a refusal for lack of free space (said as FAIL)
 CHANGED = "copy changed: "  # prefix of a refusal where bytes WERE there but did not match the pin (said as WARN)
 
 
@@ -130,7 +131,7 @@ def _join_verified(sha: str, entry: dict, getpart, dest: Path) -> str | None:
     for i, nm in enumerate(asset_names(sha, entry)):
         piece = getpart(nm)
         if piece is None:
-            return f"{nm} not in this copy"
+            return getattr(getpart, "why", {}).get(nm) or f"{nm} not in this copy"
         if entry["parts"]:
             want = entry["parts"][i]
             got = sha256_file(piece)
@@ -190,6 +191,59 @@ def _release_index(repo: str, tag: str) -> dict | None:
     return _RELEASE_INDEX[key]
 
 
+def _gh_download(repo: str, tag: str, nm: str, out: Path) -> str | None:
+    """Download one release asset to exactly `out`. None on success, else the reason with gh's own last words."""
+    r = subprocess.run([shutil.which("gh"), "release", "download", tag, "-R", repo, "-p", nm, "-O", str(out)],
+                       capture_output=True, text=True, check=False)
+    if r.returncode == 0 and out.is_file():
+        return None
+    tail = (r.stderr or r.stdout or "").strip().replace("\n", " ")[-200:]
+    return f"gh exit {r.returncode}" + (f": {tail}" if tail else "")
+
+
+def _piece_getter(repo: str, tag: str, home: Path, sha: str, entry: dict):
+    """Pieces of one file from the release, kept in the home copy under their final names. Each is downloaded to its
+    own .download-<time> name, checked against its pin, and only then renamed; a piece already there that fails its
+    check is set aside as .kept-<time> and downloaded fresh, so a stale or partial piece is never reused. Nothing is
+    deleted: a refused download stays under its own name and the reason says where (SEC-8)."""
+    names = asset_names(sha, entry)
+    wants = {nm: (entry["parts"][i] if entry["parts"] else {"sha256": sha, "bytes": entry["bytes"]}) for i, nm in enumerate(names)}
+
+    def ok(path: Path, want: dict) -> bool:
+        return path.stat().st_size == want["bytes"] and sha256_file(path) == want["sha256"]
+
+    def get(nm: str) -> Path | None:
+        want, p = wants[nm], home / nm
+        if p.is_file():
+            if ok(p, want):
+                return p
+            p.rename(_unique(p, "kept"))  # a stale or partial piece from an earlier run: set aside, never reused
+        tmp = _unique(p, "download")
+        problem = _gh_download(repo, tag, nm, tmp)
+        changed = problem is None and not ok(tmp, want)
+        if changed:
+            problem = f"the downloaded piece does not match its pinned sha256 {want['sha256'][:12]}..."
+        if problem is not None:
+            left = f"; the download is left at {tmp}, nothing deleted" if tmp.exists() else ""
+            get.why[nm] = f"{CHANGED if changed else ''}{nm} could not be taken from release {repo}@{tag} ({problem}{left})"
+            return None
+        tmp.replace(p)
+        return p
+    get.why = {}
+    return get
+
+
+def _disk_short(folder: Path, need: int) -> str | None:
+    """None when `folder`'s drive has `need` bytes free, else the refusal with GB needed and GB free."""
+    probe = folder
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    free = shutil.disk_usage(probe).free
+    if free >= need:
+        return None
+    return f"{NO_SPACE}needs about {need / 1e9:.1f} GB on {folder} (the pieces plus the joined file), {free / 1e9:.1f} GB free"
+
+
 def home_folder(cfg: dict, install_root: Path) -> Path:
     """The home copy: the first 'folder' location (saved_copies.json), else <InstallRoot>/saved."""
     for loc in cfg["locations"]:
@@ -247,10 +301,12 @@ def fetch(sha: str, size: int | None, name: str, dest: Path, cfg: dict, install_
             # the pieces are downloaded into the home copy and kept there (Decision 30 A home copy; SEC-8: never a
             # temporary folder that is deleted afterwards), so the next install finds them without GitHub
             home = home_folder(cfg, install_root)
-            home.mkdir(parents=True, exist_ok=True)
-            why = _join_verified(sha, entry, _release_get(loc["repo"], loc["tag"], home), dest)
+            why = _disk_short(home, 2 * entry["bytes"])
             if why is None:
-                _home_index_add(home, sha, entry)
+                home.mkdir(parents=True, exist_ok=True)
+                why = _join_verified(sha, entry, _piece_getter(loc["repo"], loc["tag"], home, sha, entry), dest)
+                if why is None:
+                    _home_index_add(home, sha, entry)
         elif kind == "origin":
             if not origin_url:
                 say(f"SKIP  {name:<28} {label}: no original address recorded")
@@ -272,7 +328,9 @@ def fetch(sha: str, size: int | None, name: str, dest: Path, cfg: dict, install_
             continue
         if why is None:
             return label
-        if why.startswith(CHANGED):  # a copy that is there but not the pinned bytes is never a quiet skip
+        if why.startswith(NO_SPACE):  # never a quiet skip: the next location would hit the same full disk
+            say(f"FAIL  {name:<28} {label}: {why}")
+        elif why.startswith(CHANGED):  # a copy that is there but not the pinned bytes is never a quiet skip
             say(f"WARN  {name:<28} {label}: {why}")
         else:
             say(f"SKIP  {name:<28} {label}: {why}")
