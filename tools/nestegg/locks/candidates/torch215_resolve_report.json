@@ -1,0 +1,263 @@
+{
+ "from": "2.6.0",
+ "lists": {
+  "ColPaliVerify_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "Docling_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama",
+     "pywin32"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "FormFieldLens_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "FormulaLens_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama",
+     "pyreadline3"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "GlmOcr_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "GotOcrUnified_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "HtrQwen_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "MarkerPdf_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": "same set (Linux-only CUDA names left out)"
+  },
+  "MinerU_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "NougatScience_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "TableSurgeon_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "VisionLocal_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "_test_env_lens_roster_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "_test_env_workbench_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": "same set (Linux-only CUDA names left out)"
+  },
+  "apexbridge_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": "same set (Linux-only CUDA names left out)"
+  },
+  "harness_adapters_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "colorama"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "launcher_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": {
+    "extra": [
+     "pywin32-ctypes"
+    ],
+    "missing": [],
+    "version": []
+   }
+  },
+  "lens_roster_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": "same set (Linux-only CUDA names left out)"
+  },
+  "sequoia_bridge_py3.13.txt": {
+   "linux_aarch64": "same set",
+   "loosened": {
+    "sympy": "1.13.1 -> 1.14.0"
+   },
+   "other_changes": {},
+   "verdict": "OK",
+   "win_amd64": "same set (Linux-only CUDA names left out)"
+  }
+ },
+ "to": "torch 2.15.0 + torchvision 0.29.2"
+}
