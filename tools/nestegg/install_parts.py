@@ -30,6 +30,7 @@ import ast
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -46,6 +47,31 @@ INSTALL_ROOT: dict = {}  # {"root": Path}, filled by main() from --root
 PROBE_CFG: dict = {}  # parts.json "probe": modules no shipped code reaches, and outside names never imported on our Pythons
 WIN = os.name == "nt"
 STD = set(sys.stdlib_module_names)
+
+
+def platform_key() -> str:
+    """Which saved files this machine takes, from its own machine type (Decision 262: native on the PC and the Dell).
+    Anything not listed in SUMS_FILES is refused by main(), never mapped to the nearest match."""
+    m = platform.machine().lower()
+    if WIN:
+        return "win_amd64" if m in ("amd64", "x86_64") else f"windows_{m}"
+    if sys.platform.startswith("linux"):
+        return {"x86_64": "linux_x86_64", "amd64": "linux_x86_64", "aarch64": "linux_aarch64",
+                "arm64": "linux_aarch64"}.get(m, f"linux_{m}")
+    return f"{sys.platform}_{m}"
+
+
+PLAT = platform_key()
+# The measured hash files each machine type reads (besides SHA256SUMS_sdist.txt, which every machine reads). The first
+# file is the machine's own; the Linux ARM file comes from the package accounting thread like the others.
+SUMS_FILES = {"win_amd64": ("SHA256SUMS_win_amd64.txt",),
+              "linux_x86_64": ("SHA256SUMS_linux_x86_64.txt", "SHA256SUMS_cu124_linux.txt"),
+              "linux_aarch64": ("SHA256SUMS_linux_aarch64.txt",)}
+PLAT_LABEL = {"win_amd64": "Windows", "linux_x86_64": "Linux", "linux_aarch64": "Linux ARM"}
+
+
+def _plat(win: bool, plat: str | None) -> str:
+    return "win_amd64" if win else (plat or PLAT)
 
 
 class Report:
@@ -159,10 +185,11 @@ def _dist_ver(fn: str) -> tuple[str, str]:
     return _norm(d), v
 
 
-def load_sums(win: bool) -> dict[tuple[str, str], list[str]]:
-    """(name, version) -> the measured sha256 values of the saved files for this platform."""
+def load_sums(win: bool, plat: str | None = None) -> dict[tuple[str, str], list[str]]:
+    """(name, version) -> the measured sha256 values of the saved files for this platform (this machine's unless
+    plat names another). A machine type with no entry in SUMS_FILES gets only the source files' hashes."""
     out: dict[tuple[str, str], list[str]] = {}
-    for f in ("SHA256SUMS_win_amd64.txt",) if win else ("SHA256SUMS_linux_x86_64.txt", "SHA256SUMS_cu124_linux.txt"):
+    for f in SUMS_FILES.get(_plat(win, plat), ()):
         out_f = LOCKS / f
         if not out_f.is_file():
             continue
@@ -223,10 +250,23 @@ def engine_linux_only(path: Path) -> set[str]:
     return {n for n, p in engine_markers(path).items() if p == "linux"}
 
 
-def lock_reqs(pins: dict[str, str], cfg: dict, win: bool, sums: dict) -> tuple[list[str], list[str]]:
+def lock_reqs(pins: dict[str, str], cfg: dict, win: bool, sums: dict,
+              plat: str | None = None) -> tuple[list[str], list[str]]:
     """Requirement lines with every measured hash, and the problems that make it 'not locked'."""
     lk = cfg["lock"]
     pins = dict(pins)
+    key = _plat(win, plat)
+    probs: list[str] = []
+    if key == "linux_aarch64":
+        # PyTorch's own index has no Linux ARM file for these CUDA 12 builds (torch 2.6.0+cu124 and the rest), and
+        # PyPI's file of the same version is the CPU build on ARM. Neither is what the list measured, so the list
+        # is not locked here until it moves to torch 2.15.0 (Decision 262; PyPI, CUDA 13 on ARM) after its
+        # certified-sheet comparison. Never swapped quietly.
+        for n, v in sorted(pins.items()):
+            if re.match(lk["cuda_local"], v.partition("+")[2]):
+                probs.append(f"{n}=={v} is a CUDA build from PyTorch's own index with no Linux ARM file; this list "
+                             f"waits for its move to torch 2.15.0 after its certified-sheet comparison (Decision 262)")
+        pins = {n: v for n, v in pins.items() if not re.match(lk["cuda_local"], v.partition("+")[2])}
     if win:
         pins = {n: v for n, v in pins.items() if not re.match(lk["linux_only"], n)}
         # a CUDA build named by a pod freeze (torch==2.6.0+cu124) is the CPU build on Windows (no NVIDIA card)
@@ -234,7 +274,7 @@ def lock_reqs(pins: dict[str, str], cfg: dict, win: bool, sums: dict) -> tuple[l
         for n, x in lk["windows_extras"].items():
             if n not in pins and any(t in pins for t in x["when"]):
                 pins[n] = x["version"]
-    lines, probs = [], []
+    lines = []
     locals_ = sorted({v.partition("+")[2] for v in pins.values() if re.match(lk["cuda_local"], v.partition("+")[2])})
     for tag in locals_:  # +cu124 files live only on PyTorch's own index; the hash still decides what is accepted
         lines.append(f"--extra-index-url https://download.pytorch.org/whl/{tag}")
@@ -243,8 +283,15 @@ def lock_reqs(pins: dict[str, str], cfg: dict, win: bool, sums: dict) -> tuple[l
         if hs:
             lines.append(f"{n}=={v} " + " ".join(f"--hash=sha256:{h}" for h in sorted(set(hs))))
         else:
-            probs.append(f"{n}=={v} has no measured hash for {'Windows' if win else 'Linux'}")
+            probs.append(f"{n}=={v} has no measured hash for {PLAT_LABEL.get(key, key)}{_sums_missing(key)}")
     return lines, probs
+
+
+def _sums_missing(key: str) -> str:
+    own = SUMS_FILES.get(key)
+    if not own:
+        return f" (no hash list exists for this machine type; known: {', '.join(SUMS_FILES)})"
+    return "" if (LOCKS / own[0]).is_file() else f" (locks/{own[0]} is not in this kit yet)"
 
 
 def part_lock(part: dict, cfg: dict, src: Path, win: bool, gpu: bool, sums: dict) -> tuple[list[str], list[str]]:
@@ -1767,7 +1814,16 @@ def main(argv: list[str] | None = None) -> int:
     for u in sorted(unknown):
         rep.row("FAIL", u, "not a part in parts.json")
     gpu = False if a.dry_run else has_nvidia()
-    print(f"Nestegg phase 3 (parts): {len(parts)} parts, torch build: {'CUDA' if gpu else 'CPU'}{'  [DRY RUN]' if a.dry_run else ''}")
+    print(f"Nestegg phase 3 (parts): {len(parts)} parts, machine: {PLAT}, torch build: {'CUDA' if gpu else 'CPU'}"
+          f"{'  [DRY RUN]' if a.dry_run else ''}")
+    if PLAT not in SUMS_FILES:
+        rep.row("FAIL", "machine type", f"{PLAT} has no measured hash lists (known: {', '.join(SUMS_FILES)}); "
+                                        "nothing installed, so nothing comes from the open index")
+        print(f"NESTEGG-PARTS: FAIL {rep.fails}, HOLD {rep.holds}, PASS {rep.passes}")
+        return 1
+    own = LOCKS / SUMS_FILES[PLAT][0]
+    rep.row("INFO" if own.is_file() else "FAIL", "hash list", f"{PLAT}: {own}" if own.is_file() else
+            f"{own} is not in this kit (the package accounting thread supplies it); every part is 'not locked'")
     # Every import outside the part's own packages is checked in the part's environment, including names from the
     # five repos (Jake 11/22: anything referenced is part of the build). A Conclave part that imports locutus,
     # obsidian or another conclave_* distribution must have it installed, or the probe names it as a FAIL.
