@@ -425,6 +425,20 @@ def list_is_measured(status: str) -> bool:
     return status.startswith("MEASURED in proof run ") and "this list equals that run's freeze exactly" in status
 
 
+# Every measurement in LIST_STATUS.txt today was taken on x86 (the pod runs, e.g. 20261122-shard3); the PC passes on
+# them by README rule 5. A measured list counts on another machine type only after a run there measures it (reviewer 3
+# F1, Decision 262): on the Dell it is HOLD, never PASS "list measured".
+MEASURED_ON = ("linux_x86_64", "win_amd64")
+
+
+def measured_here(status: str) -> bool:
+    return list_is_measured(status) and (PLAT in MEASURED_ON or status.startswith("empty on purpose"))
+
+
+def not_measured_here(status: str) -> str:
+    return f"list measured on x86 only ({status.split('(')[0].strip()}), not on {PLAT}: a run on this machine type must measure it"
+
+
 def list_status(name: str) -> str:
     for ln in (LOCKS / "LIST_STATUS.txt").read_text(encoding="utf-8").splitlines():
         if ln.startswith(name + ":"):
@@ -751,9 +765,11 @@ def _build_env(rep: Report, part: dict, src: Path, envs: Path, env: Path, log: P
     #                   a reader's unpinned model or a missing program is about the machine, not this environment
     status = list_status(f"{name}_py{part['python']}.txt")
     done = f"installed {len(lines)} locked packages (hash-checked) + its own source; pip check clean"
-    if list_is_measured(status):
+    if measured_here(status):
         rep.row("PASS", name, f"{done}; list measured ({status.split('(')[0].strip()}; MATCHED and MEASURED are "
                               "equivalent for passing)")
+    elif is_reader(part) and list_is_measured(status):
+        rep.row("HOLD", name, f"{done}; {not_measured_here(status)}")
     elif is_reader(part):
         rep.row("HOLD", name, f"{done}; locked, not measured: {status}")
     else:
@@ -834,8 +850,10 @@ def side_envs(rep: Report, part: dict, src: Path, envs: Path, log: Path, py: Pat
         st = list_status(lst)
         if not ok:
             rep.row("FAIL", label, f"{se['check'][0]} does not run ({len(lines)} locked packages, see {log})")
-        elif st.startswith("MATCHED"):
+        elif st.startswith("MATCHED") and PLAT in MEASURED_ON:
             rep.row("PASS", label, f"{se['check'][0]} runs ({len(lines)} locked packages); list measured")
+        elif st.startswith("MATCHED"):
+            rep.row("HOLD", label, f"{se['check'][0]} runs ({len(lines)} locked packages); {not_measured_here(st)}")
         else:
             rep.row("HOLD", label, f"{se['check'][0]} runs ({len(lines)} locked packages); locked, not measured: {st}")
     if part.get("spoke_side_env"):
@@ -952,8 +970,10 @@ def build_runtime_side_env(rep: Report, part: dict, repo: Path, needs: tuple[Pat
             back = f"switching back failed too ({e}): check {target}, {new} and {kept} by hand"
         rep.row("FAIL", label, f"the new build passed its warmup but not after moving to {target}; {back} (see {log})")
         return
-    rep.row("PASS", label, f"built at {target} from {se['requirements']} ({pins} exact pins, --require-hashes --no-deps); "
-            "warmup passed before and after the switch (paddle imports, run_check, engine built)")
+    rep.row("PASS" if PLAT in MEASURED_ON else "HOLD", label,
+            f"built at {target} from {se['requirements']} ({pins} exact pins, --require-hashes --no-deps); "
+            "warmup passed before and after the switch (paddle imports, run_check, engine built)"
+            + ("" if PLAT in MEASURED_ON else f"; its pins were measured on x86 only, not on {PLAT}"))
     if kept:
         rep.row("INFO", f"{label} kept", f"the previous side environment is kept at {kept} (last known working copy; "
                 "delete it yourself when you no longer want it)")
