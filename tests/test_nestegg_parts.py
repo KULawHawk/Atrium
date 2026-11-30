@@ -853,7 +853,7 @@ def _paddle_spoke(tmp_path: Path) -> tuple[Path, dict]:
 
 def test_paddle_side_env_built_from_the_spokes_hashed_list(tmp_path: Path, monkeypatch, capsys) -> None:
     """Conclave #2941: the installer builds the side env from engine_requirements.txt with --require-hashes at the
-    spoke's default folder, runs the warmup, and names an old .paddle-env truthfully without touching it."""
+    spoke's default folder, runs the warmup, and names an old .paddle-env truthfully (it is looked at first) without touching it."""
     m = _mod()
     repo, part = _paddle_spoke(tmp_path)
     (repo / "conclave_lens_ocrpaddle" / ".paddle-env").mkdir()
@@ -873,7 +873,11 @@ def test_paddle_side_env_built_from_the_spokes_hashed_list(tmp_path: Path, monke
     assert any("--require-hashes" in c and "--no-deps" in c and c[-1].endswith("engine_requirements.txt") for c in calls)
     assert any("--op" in c and "warmup" in c for c in calls) and (target / "adastra.json").is_file()
     assert "PASS  OcrPaddle side env" in out and "not locked" not in out
-    assert "refuses it now" in out and (repo / "conclave_lens_ocrpaddle" / ".paddle-env").is_dir()  # named, not removed
+    assert (repo / "conclave_lens_ocrpaddle" / ".paddle-env").is_dir()  # named, not removed
+    # the lens's real lookup order (Conclave side_env.discover): the variable, then <spoke>/.paddle-env, then the
+    # installed folder, so the old folder wins and a mismatch stops the reader; never "uses <installed> instead"
+    assert "WARN  OcrPaddle side env old folder" in out and "instead" not in out
+    assert "CONCLAVE_OCRPADDLE_SIDE_ENV_PYTHON variable, then this folder, then" in out and "used first" in out
     assert "GPU swap to paddlepaddle-gpu==2.6.2 is not done" in out
     assert not list(target.parent.glob("ocrpaddle-side.*"))  # nothing left beside it on a first build
 
