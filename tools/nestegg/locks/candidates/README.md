@@ -25,5 +25,6 @@ copies (SET-10; nothing is deleted).
 ## Not here: HtrLens
 HtrLens stays on torch 2.4.1 (`../lists/HtrLens_py3.12.txt`): kraken 5.3.0 needs torch ~=2.4 and Python below 3.13,
 and coremltools (which kraken uses to load its model) has never shipped a Linux ARM build (PyPI, all 56 releases,
-checked 11/30). On the platform matrix HtrLens is **x86-only**: it runs on the PC or a pod. (kraken 7.x exists on
-PyPI; whether it drops those limits was not checked. Moving to it would be a reader change with its own comparison.)
+checked 11/30). On the platform matrix HtrLens is **x86-only**: it runs on the PC or a pod. kraken 7.2 (newest on
+PyPI, checked 12:10 PM CT 11/30) does not change this: it needs coremltools ~=9.0 (no ARM build either) and torch
+>=2.9.0,<=2.14, so it fits neither torch 2.15.0 nor the Dell.
