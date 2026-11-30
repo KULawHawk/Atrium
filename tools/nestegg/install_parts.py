@@ -258,14 +258,15 @@ def lock_reqs(pins: dict[str, str], cfg: dict, win: bool, sums: dict,
     key = _plat(win, plat)
     probs: list[str] = []
     if key == "linux_aarch64":
-        # PyTorch's own index has no Linux ARM file for these CUDA 12 builds (torch 2.6.0+cu124 and the rest), and
-        # PyPI's file of the same version is the CPU build on ARM. Neither is what the list measured, so the list
-        # is not locked here until it moves to torch 2.15.0 (Decision 262; PyPI, CUDA 13 on ARM) after its
-        # certified-sheet comparison. Never swapped quietly.
+        # These CUDA 12 builds (torch 2.6.0+cu124 and the rest) come from PyTorch's own index; no Linux ARM file of
+        # them is measured or saved, and PyPI's file of the same version is the CPU build on ARM. Neither is what
+        # the list measured, so the list is not locked here until it moves to torch 2.15.0 (Decision 262; PyPI,
+        # CUDA 13 on ARM) after its certified-sheet comparison. Never swapped quietly.
         for n, v in sorted(pins.items()):
             if re.match(lk["cuda_local"], v.partition("+")[2]):
-                probs.append(f"{n}=={v} is a CUDA build from PyTorch's own index with no Linux ARM file; this list "
-                             f"waits for its move to torch 2.15.0 after its certified-sheet comparison (Decision 262)")
+                probs.append(f"{n}=={v} is a CUDA build from PyTorch's own index with no measured Linux ARM file "
+                             f"(PyPI's {n} {v.partition('+')[0]} is the CPU build on ARM); this list waits for its move "
+                             f"to torch 2.15.0 after its certified-sheet comparison (Decision 262)")
         pins = {n: v for n, v in pins.items() if not re.match(lk["cuda_local"], v.partition("+")[2])}
     if win:
         pins = {n: v for n, v in pins.items() if not re.match(lk["linux_only"], n)}

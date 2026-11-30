@@ -93,10 +93,17 @@ p1_row() {  # $1 status, $2 what, $3 detail
 echo "machine: $(uname -s) $(uname -m)"
 if command -v "$PY" >/dev/null 2>&1; then
     p1_row PASS "Python 3.13" "$(command -v "$PY")"
-    for ver in $("$PY" -I -c "import json,sys; print(' '.join(sorted({p['python'] for p in json.load(open(sys.argv[1], encoding='utf-8'))['parts']} - {'3.13'})))" "${HERE}/parts.json"); do
-        if command -v "python${ver}" >/dev/null 2>&1; then p1_row PASS "Python ${ver}" "$(command -v "python${ver}") (parts.json names it)"
-        else p1_row FAIL "Python ${ver}" "python${ver} is not on PATH; parts.json builds parts on it (install it, then run again)"; fi
-    done
+    # read first, then loop: an unreadable parts.json must be a FAIL row, never an empty loop that passes (reviewer 3, A1)
+    VERS="$("$PY" -I -c "import json,sys; print(' '.join(sorted({p['python'] for p in json.load(open(sys.argv[1], encoding='utf-8'))['parts']} - {'3.13'})))" "${HERE}/parts.json" 2>/dev/null)"
+    VRC=$?
+    if [ "$VRC" != 0 ]; then
+        p1_row FAIL "parts.json" "${HERE}/parts.json could not be read for the parts' Python versions (exit ${VRC}); the other Pythons are not checked"
+    else
+        for ver in $VERS; do
+            if command -v "python${ver}" >/dev/null 2>&1; then p1_row PASS "Python ${ver}" "$(command -v "python${ver}") (parts.json names it)"
+            else p1_row FAIL "Python ${ver}" "python${ver} is not on PATH; parts.json builds parts on it (install it, then run again)"; fi
+        done
+    fi
 else
     p1_row FAIL "Python 3.13" "python3.13 is not on PATH (install it, then run again); the other Python versions are checked after it"
 fi

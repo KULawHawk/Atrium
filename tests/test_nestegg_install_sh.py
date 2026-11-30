@@ -88,3 +88,16 @@ def test_windows_only_options_are_refused(tmp_path: Path) -> None:
     kit, bin_, _ = _kit(tmp_path, 0, 0)
     rc, out = _run(kit, bin_, "--readers-on", "HtrQwen")
     assert rc == 1 and "Windows-only today; nothing installed" in out[-1]
+
+
+def test_an_unreadable_parts_json_fails_phase_1(tmp_path: Path) -> None:
+    """Reviewer 3, A1: a broken parts.json once left the Python-versions loop empty and phase 1 passed."""
+    for i, body in enumerate(("{not json", '{"parts": [{"name": "x"}]}', None)):
+        kit, bin_, src = _kit(tmp_path / str(i), 0, 0, tools=("git", "gh", "tesseract", "pdftoppm", "mutool"))  # no python3.12
+        if body is None:
+            (kit / "parts.json").unlink()
+        else:
+            (kit / "parts.json").write_text(body, encoding="utf-8")
+        rc, out = _run(kit, bin_, "--src", str(src))
+        assert rc == 1 and any(x.startswith("FAIL  parts.json") for x in out), (body, out)
+        assert "NESTEGG-PREREQS: PASS" not in out and not any(x.startswith(("FETCH", "PARTS")) for x in out)

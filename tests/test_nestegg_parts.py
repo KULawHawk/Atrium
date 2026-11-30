@@ -2259,8 +2259,9 @@ def test_arm_refuses_the_cu124_torch_and_takes_a_hashed_pypi_torch(tmp_path, mon
     lk = {"lock": PARTS["lock"]}
     lines, probs = m.lock_reqs({"torch": "2.6.0+cu124", "click": "8.5.1"}, lk, False, _sums(), "linux_aarch64")
     assert lines == ["click==8.5.1 --hash=sha256:bb"]  # no PyTorch-index line: nothing there is an ARM CUDA file
-    assert probs == ["torch==2.6.0+cu124 is a CUDA build from PyTorch's own index with no Linux ARM file; this list waits "
-                     "for its move to torch 2.15.0 after its certified-sheet comparison (Decision 262)"]
+    assert probs == ["torch==2.6.0+cu124 is a CUDA build from PyTorch's own index with no measured Linux ARM file "
+                     "(PyPI's torch 2.6.0 is the CPU build on ARM); this list waits for its move to torch 2.15.0 "
+                     "after its certified-sheet comparison (Decision 262)"]
     sums = {("torch", "2.15.0"): ["t15"], ("torchvision", "0.29.2"): ["v29"]}
     lines, probs = m.lock_reqs({"torch": "2.15.0", "torchvision": "0.29.2"}, lk, False, sums, "linux_aarch64")
     assert probs == [] and lines == ["torch==2.15.0 --hash=sha256:t15", "torchvision==0.29.2 --hash=sha256:v29"]
