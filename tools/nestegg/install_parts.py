@@ -839,8 +839,15 @@ def build_runtime_side_env(rep: Report, part: dict, repo: Path, needs: tuple[Pat
     leftover_copies(rep, label, target)
     for old in sorted(repo / r / ".paddle-env" for r in part["roots"]):
         if old.is_dir():  # built by the spoke's old script from the unhashed list; the lens refuses it since #2941
-            rep.row("INFO", f"{label} old folder", f"{old} was built from the old list without hashes; {part['name']} "
-                    f"refuses it now and uses {target} instead. Left in place: delete it yourself if you want the space")
+            # The lens looks in this order (side_env.SideEnvClient.discover): CONCLAVE_OCRPADDLE_SIDE_ENV_PYTHON, then
+            # <spoke>\.paddle-env, then the installed folder. So this old folder is picked BEFORE the one built here,
+            # and a mismatch is refused there, not skipped: the lens does not go on to try the installed folder.
+            rep.row("WARN", f"{label} old folder", f"{old} was built from the old list without hashes. {part['name']} "
+                    f"looks for its side environment in this order: the CONCLAVE_OCRPADDLE_SIDE_ENV_PYTHON variable, "
+                    f"then this folder, then {target}. While this folder exists it is used first, and if it does not "
+                    f"match the locked list the reader refuses to run, even though {target} is fine. Move this folder "
+                    "aside (or delete it yourself) so the installed one is used. Left in place: the installer never "
+                    "deletes it")
     if not req.is_file():
         rep.row("FAIL", label, f"{f.name} names {se['requirements']}, which is not in {f.parent}")
         return
