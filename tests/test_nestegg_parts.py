@@ -145,7 +145,10 @@ def _part(tmp_path, monkeypatch, body: str, **kw):
     m = _mod()
     (tmp_path / "lists").mkdir(exist_ok=True)
     (tmp_path / "lists" / "P_py3.13.txt").write_text(body, encoding="utf-8")
+    for f in ("SHA256SUMS_linux_x86_64.txt", "SHA256SUMS_win_amd64.txt"):  # present: the hash list itself is not the case
+        (tmp_path / f).touch()
     monkeypatch.setattr(m, "LOCKS", tmp_path)
+    monkeypatch.setattr(m, "PLAT", "linux_x86_64")  # these cases are the PC and the x86 pod, whatever runs the tests
     return m, dict({"name": "P", "python": "3.13"}, **kw)
 
 
@@ -477,7 +480,7 @@ def test_cuda_build_from_a_pod_freeze(tmp_path, monkeypatch) -> None:
 
 def test_linux_cuda_hashes_come_from_the_saved_cu124_list() -> None:
     m = _mod()  # real locks/ folder, not a test copy
-    linux, win = m.load_sums(False), m.load_sums(True)
+    linux, win = m.load_sums(False, "linux_x86_64"), m.load_sums(True)
     for dv in (("torch", "2.6.0+cu124"), ("torchvision", "0.21.0+cu124"), ("torch", "2.4.1+cu124"), ("torchvision", "0.19.1+cu124")):
         assert dv in linux and dv not in win, dv  # the GPU files are Linux-only; Windows never gets them
     assert linux[("torch", "2.6.0+cu124")][0].startswith("0f3bc53c988c")
@@ -498,16 +501,17 @@ def test_engine_without_list_or_with_wrong_pin_fails(tmp_path, monkeypatch, caps
     assert not (tmp_path / "envs").exists()
 
 
-def _built(tmp_path, monkeypatch, part, status, tools=None, test_rc=0):
+def _built(tmp_path, monkeypatch, part, status, tools=None, test_rc=0, plat="linux_x86_64"):
     import subprocess
     m = _mod()
+    monkeypatch.setattr(m, "PLAT", plat)
     src = tmp_path / "src"
     (src / "Conclave" / "conclave_x" / "tests").mkdir(parents=True)
     locks = tmp_path / "locks"
     (locks / "lists").mkdir(parents=True)
     (locks / "LIST_STATUS.txt").write_text(f"{part['name']}_py3.13.txt: {status}\n", encoding="utf-8")
     (locks / "lists" / f"{part['name']}_py3.13.txt").write_text("", encoding="utf-8")
-    for f in ("SHA256SUMS_win_amd64.txt", "SHA256SUMS_linux_x86_64.txt", "SHA256SUMS_sdist.txt"):
+    for f in ("SHA256SUMS_win_amd64.txt", "SHA256SUMS_linux_x86_64.txt", "SHA256SUMS_linux_aarch64.txt", "SHA256SUMS_sdist.txt"):
         (locks / f).write_text("ab  pytest-9.0-py3-none-any.whl\n" if tools else "", encoding="utf-8")
     if tools:
         (locks / "lists" / "_test_tools_py3.13.txt").write_text("pytest==9.0\n", encoding="utf-8")
@@ -2221,3 +2225,135 @@ def test_a_missing_home_copy_is_a_fail_row_on_screen_and_counted(capsys, tmp_pat
     assert "home copy: not made" in (tmp_path / "log.txt").read_text(encoding="utf-8")
     src = (NESTEGG / "install_parts.py").read_text(encoding="utf-8")
     assert src.index('rep.row("FAIL", "home copy"') < src.index('counts = f"HOLD {rep.holds}')
+
+
+# ---------------------------------------------------------------- Linux ARM (Decision 262: native on the PC and the Dell)
+def test_machine_type_comes_from_the_machine(monkeypatch) -> None:
+    m = _mod()
+    for win, sysplat, mach, want in ((True, "win32", "AMD64", "win_amd64"), (True, "win32", "ARM64", "windows_arm64"),
+                                     (False, "linux", "x86_64", "linux_x86_64"), (False, "linux", "aarch64", "linux_aarch64"),
+                                     (False, "linux", "riscv64", "linux_riscv64"), (False, "darwin", "arm64", "darwin_arm64")):
+        monkeypatch.setattr(m, "WIN", win)
+        monkeypatch.setattr(m.sys, "platform", sysplat)
+        monkeypatch.setattr(m.platform, "machine", lambda mach=mach: mach)
+        assert m.platform_key() == want, (win, sysplat, mach)
+    assert set(m.SUMS_FILES) == {"win_amd64", "linux_x86_64", "linux_aarch64"}  # Windows ARM, RISC-V, macOS: refused
+
+
+def test_arm_reads_only_its_own_hash_list(tmp_path, monkeypatch) -> None:
+    m = _mod()
+    monkeypatch.setattr(m, "LOCKS", tmp_path)
+    (tmp_path / "SHA256SUMS_linux_aarch64.txt").write_text("a1  numpy-2.4.4-cp313-cp313-manylinux_2_28_aarch64.whl\n", encoding="utf-8")
+    (tmp_path / "SHA256SUMS_linux_x86_64.txt").write_text("x1  numpy-2.4.4-cp313-cp313-manylinux_2_28_x86_64.whl\n", encoding="utf-8")
+    (tmp_path / "SHA256SUMS_cu124_linux.txt").write_text("c1  torch-2.6.0+cu124-cp313-cp313-linux_x86_64.whl\n", encoding="utf-8")
+    (tmp_path / "SHA256SUMS_sdist.txt").write_text("s1  langdetect-1.0.9.tar.gz\n", encoding="utf-8")
+    arm = m.load_sums(False, "linux_aarch64")
+    assert arm == {("numpy", "2.4.4"): ["a1"], ("langdetect", "1.0.9"): ["s1"]}  # no x86 file, no PyTorch-index CUDA file
+    assert m.load_sums(False, "linux_x86_64")[("numpy", "2.4.4")] == ["x1"]
+    assert m.load_sums(False, "linux_riscv64") == {("langdetect", "1.0.9"): ["s1"]}  # unknown: source files only
+
+
+def test_arm_refuses_the_cu124_torch_and_takes_a_hashed_pypi_torch(tmp_path, monkeypatch) -> None:
+    m = _mod()
+    monkeypatch.setattr(m, "LOCKS", tmp_path)
+    (tmp_path / "SHA256SUMS_linux_aarch64.txt").touch()
+    lk = {"lock": PARTS["lock"]}
+    lines, probs = m.lock_reqs({"torch": "2.6.0+cu124", "click": "8.5.1"}, lk, False, _sums(), "linux_aarch64")
+    assert lines == ["click==8.5.1 --hash=sha256:bb"]  # no PyTorch-index line: nothing there is an ARM CUDA file
+    assert probs == ["torch==2.6.0+cu124 is a CUDA build from PyTorch's own index with no measured Linux ARM file "
+                     "(PyPI's torch 2.6.0 is the CPU build on ARM); this list waits for its move to torch 2.15.0 "
+                     "after its certified-sheet comparison (Decision 262)"]
+    sums = {("torch", "2.15.0"): ["t15"], ("torchvision", "0.29.2"): ["v29"]}
+    lines, probs = m.lock_reqs({"torch": "2.15.0", "torchvision": "0.29.2"}, lk, False, sums, "linux_aarch64")
+    assert probs == [] and lines == ["torch==2.15.0 --hash=sha256:t15", "torchvision==0.29.2 --hash=sha256:v29"]
+    _, probs = m.lock_reqs({"coremltools": "8.3.0"}, lk, False, sums, "linux_aarch64")
+    assert probs == ["coremltools==8.3.0 has no measured hash for Linux ARM"]
+    (tmp_path / "SHA256SUMS_linux_aarch64.txt").unlink()
+    _, probs = m.lock_reqs({"coremltools": "8.3.0"}, lk, False, sums, "linux_aarch64")
+    assert probs == ["coremltools==8.3.0 has no measured hash for Linux ARM "
+                     "(locks/SHA256SUMS_linux_aarch64.txt is not in this kit yet)"]
+
+
+def test_unknown_machine_type_installs_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
+    m = _mod()
+    monkeypatch.setattr(m, "PLAT", "linux_riscv64")
+    monkeypatch.setattr(m, "build_part", lambda *a, **k: (_ for _ in ()).throw(AssertionError("built on an unknown machine")))
+    rc = m.main(["--src", str(tmp_path / "src"), "--envs", str(tmp_path / "envs"), "--dry-run"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "FAIL  machine type" in out and "linux_riscv64 has no measured hash lists" in out
+    assert out.rstrip().splitlines()[-1] == "NESTEGG-PARTS: FAIL 1, HOLD 0, PASS 0"
+
+
+def test_missing_own_hash_list_is_a_named_fail(tmp_path: Path, monkeypatch, capsys) -> None:
+    m = _mod()
+    monkeypatch.setattr(m, "PLAT", "linux_aarch64")
+    monkeypatch.setattr(m, "LOCKS", tmp_path)
+    monkeypatch.setattr(m, "build_part", lambda *a, **k: None)
+    monkeypatch.setattr(m, "load_sums", lambda *a, **k: {})
+    rc = m.main(["--src", str(tmp_path / "src"), "--envs", str(tmp_path / "envs"), "--only", "atrium", "--dry-run"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "FAIL  hash list" in out and "SHA256SUMS_linux_aarch64.txt is not in this kit" in out
+
+
+# ---------------------------------------------------------------- reviewer 3 F1: an x86 measurement never passes on ARM
+def test_a_list_measured_on_x86_holds_on_arm(tmp_path, monkeypatch, capsys) -> None:
+    for st in ("MATCHED to pod freeze f.txt",
+               "MEASURED in proof run 20261122-shard3 (Conclave 0f03c13; this list equals that run's freeze exactly)"):
+        rep = _built(tmp_path / "x86" / st[:4], monkeypatch, {"name": "R", "roots": ["conclave_lens_x"]}, st)
+        assert (rep.holds, rep.passes, rep.fails) == (0, 1, 0)  # the PC and the x86 pod: unchanged
+        rep = _built(tmp_path / "arm" / st[:4], monkeypatch, {"name": "R", "roots": ["conclave_lens_x"]}, st,
+                     plat="linux_aarch64")
+        assert (rep.holds, rep.passes, rep.fails) == (1, 0, 0), st
+    out = capsys.readouterr().out
+    assert "list measured on x86 only (MEASURED in proof run 20261122-shard3), not on linux_aarch64" in out
+    assert "list measured on x86 only (MATCHED to pod freeze f.txt), not on linux_aarch64" in out
+
+
+def test_a_non_reader_on_arm_is_measured_by_its_own_tests_there(tmp_path, monkeypatch) -> None:
+    part = {"name": "N", "roots": ["conclave_x"]}
+    st = "MATCHED to pod freeze f.txt"
+    assert _built(tmp_path / "a", monkeypatch, part, st, tools=True, plat="linux_aarch64").passes == 1
+    assert _built(tmp_path / "b", monkeypatch, part, st, tools=True, test_rc=1, plat="linux_aarch64").fails == 1
+    assert _built(tmp_path / "c", monkeypatch, part, st, plat="linux_aarch64").holds == 1  # no test tools: HOLD
+
+
+def test_measured_here_counts_x86_and_the_pc_only() -> None:
+    m = _mod()
+    st = "MEASURED in proof run 20261122-shard3 (this list equals that run's freeze exactly)"
+    for plat, want in (("linux_x86_64", True), ("win_amd64", True), ("linux_aarch64", False)):
+        m.PLAT = plat
+        assert m.measured_here(st) is want and m.measured_here("MATCHED to pod freeze f.txt") is want
+        assert m.measured_here("empty on purpose (no outside packages)")  # nothing to measure on any machine
+        assert not m.measured_here("RESOLVED TODAY, NOT MEASURED")
+
+
+def test_engine_and_paddle_side_env_hold_on_arm(tmp_path: Path, monkeypatch, capsys) -> None:
+    m, _ = _part(tmp_path, monkeypatch, "")
+    (tmp_path / "SHA256SUMS_linux_aarch64.txt").write_text("aa  tool-2.0-py3-none-any.whl\n", encoding="utf-8")
+    (tmp_path / "SHA256SUMS_sdist.txt").write_text("", encoding="utf-8")
+    (tmp_path / "lists" / "_eng_cli_py3.13.txt").write_text("tool==2.0\n", encoding="utf-8")
+    (tmp_path / "LIST_STATUS.txt").write_text("_eng_cli_py3.13.txt: MATCHED to pod freeze f.txt\n", encoding="utf-8")
+    m.CFG_LOCK.update(_cfg())
+    calls, fake_run = _fake_side_run()
+    monkeypatch.setattr(m, "run", fake_run)
+    monkeypatch.setattr(m, "base_python", lambda v: ["python3.13"])
+    monkeypatch.setattr(m, "env_bin", lambda env, name: tmp_path / "LIST_STATUS.txt")  # any file that exists
+    monkeypatch.setattr(m, "locked_install", lambda *a, **k: 0)
+    monkeypatch.setattr(m, "PLAT", "linux_aarch64")
+    se = {"name": "eng", "python": "3.13", "packages": ["tool==2.0"], "check": ["tool", "--help"]}
+    rep = m.Report()
+    m.side_envs(rep, {"name": "P", "side_env": se}, tmp_path, tmp_path / "envs", tmp_path / "l", Path("py"))
+    out = capsys.readouterr().out
+    assert (rep.holds, rep.passes, rep.fails) == (1, 0, 0), out
+    assert "HOLD  P engine" in out and "not on linux_aarch64" in out
+    m2 = _mod()
+    repo, part = _paddle_spoke(tmp_path / "pad")
+    calls2, fake2 = _fake_side_run()
+    monkeypatch.setattr(m2, "run", fake2)
+    monkeypatch.setattr(m2, "base_python", lambda v: ["python3.12"])
+    monkeypatch.setattr(m2, "PLAT", "linux_aarch64")
+    rep = m2.Report()
+    m2.side_envs(rep, part, tmp_path / "pad", tmp_path / "pad" / "envs", tmp_path / "pad" / "log.txt", Path("py"))
+    out = capsys.readouterr().out
+    assert "HOLD  OcrPaddle side env" in out and "measured on x86 only, not on linux_aarch64" in out
+    assert "PASS  OcrPaddle side env" not in out
