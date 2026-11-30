@@ -19,5 +19,5 @@ with kit v0.2's file (384 lines): the same pins, plus the 18 CUDA 13 files of th
 differ only in which of a version's files is taken (pip's own choice here, which matches the x86 file), and the two
 kit v0.2 picks pip refuses or would not take on Python 3.13 (langdetect's Python 2 file, multiprocess's py310 file)
 are replaced by langdetect's source file and multiprocess's py313 file. GPU work on the Dell needs
-the torch 2.15.0 candidates. The installer does not read the aarch64 file yet (it has no ARM branch); the saved-copy
-build does, so the ARM files are saved now.
+the torch 2.15.0 candidates. The installer reads the aarch64 file on Linux ARM (Atrium #126); a list measured only
+on x86 HOLDs there and never passes as measured. The saved-copy build reads it too, so the ARM files are saved.
