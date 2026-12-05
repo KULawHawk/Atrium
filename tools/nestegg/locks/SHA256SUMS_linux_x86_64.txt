@@ -450,3 +450,6 @@ e680ce083683abca5d07c3e55c2f620ff9a29cb91c548eeeea27ae29e8060522  z3_solver-5.4.
 b30cb6cd253122169c47de245ca24a86bac2a5d3802ba15bf7ba6414eb9e144d  zipp-4.1.2-py3-none-any.whl
 1eaddd712d5b2732f8ac8486824533514f8ba12a0787b3d5fe1e686cd826532d  pdfminer.six-20221105-py3-none-any.whl
 a9edc685b35414bec69392c866ed82456ad125ac4a6a4b703ec1d8b462d4f477  win32_setctime-1.2.1-py3-none-any.whl
+656b9744bac4493561d28b56d7d646afd7a8471254ef7004d849aa8368020037  charset_normalizer-3.5.3-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl
+4fbf936b47ef4fdd7043ebb4159d4a5f1c3648028e19d6e3c60464abc5f5e195  lingua_language_detector-2.2.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1  pypdf-7.2.0-py3-none-any.whl
