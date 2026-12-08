@@ -783,3 +783,12 @@ def test_a_rerun_gives_an_already_present_file_its_home_copy_or_a_named_fail(tmp
     assert os.path.samefile(home / e["sha256"], dest)
     assert sc.placed_report(home, say=lambda *_: None) == 0
     assert sc.home_report(home, say=lambda *_: None) == (1, 0, 0)
+
+
+def test_source_pin_lists_every_hash_list() -> None:
+    """A hash list added to locks/ but not to FILES was refused by the build job (packages-v1, 12/8): the saved copy
+    builder reads every locks/SHA256SUMS_*.txt, so the pin must list every one of them."""
+    sp = _source_pin()
+    on_disk = {f"tools/nestegg/locks/{f.name}" for f in (NESTEGG / "locks").glob("SHA256SUMS_*.txt")}
+    pinned = {s for s in sp.FILES if s.startswith("tools/nestegg/locks/SHA256SUMS_")}
+    assert on_disk and on_disk == pinned, sorted(on_disk ^ pinned)

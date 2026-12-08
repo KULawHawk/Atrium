@@ -38,6 +38,7 @@ FILES = {
     "tools/nestegg/parts.json": "nestegg/parts.json",
     "tools/nestegg/programs_pinned.json": "nestegg/programs_pinned.json",
     "tools/nestegg/locks/SHA256SUMS_cu124_linux.txt": "nestegg/locks/SHA256SUMS_cu124_linux.txt",
+    "tools/nestegg/locks/SHA256SUMS_linux_aarch64.txt": "nestegg/locks/SHA256SUMS_linux_aarch64.txt",
     "tools/nestegg/locks/SHA256SUMS_linux_x86_64.txt": "nestegg/locks/SHA256SUMS_linux_x86_64.txt",
     "tools/nestegg/locks/SHA256SUMS_sdist.txt": "nestegg/locks/SHA256SUMS_sdist.txt",
     "tools/nestegg/locks/SHA256SUMS_win_amd64.txt": "nestegg/locks/SHA256SUMS_win_amd64.txt",
