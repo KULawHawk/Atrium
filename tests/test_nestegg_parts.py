@@ -5,11 +5,24 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
+import pytest
+
 NESTEGG = Path(__file__).resolve().parents[1] / "tools" / "nestegg"
 PARTS = json.loads((NESTEGG / "parts.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(autouse=True)
+def _keep_process_env(monkeypatch):
+    """main() now sets pip-cache/temp variables for its own process (scratch_env); no test may leak them into the next."""
+    for k in ("PIP_CACHE_DIR", "TEMP", "TMP", "TMPDIR"):
+        was = os.environ.get(k)
+        monkeypatch.setenv(k, was or "x")          # recorded: whatever main() does to it, the original comes back
+        if was is None:
+            monkeypatch.delenv(k)
 
 
 def _mod():
@@ -2450,3 +2463,19 @@ def test_windows_extras_entries_are_complete() -> None:
         if n != "colorama":  # colorama's hash is in the saved Windows hash file; the rest carry their own, with the source
             assert x["sha256"] and all(len(h) == 64 and set(h) <= set("0123456789abcdef") for h in x["sha256"]), n
             assert x["source"].startswith("https://pypi.org/project/") and x["file"].endswith(".whl"), n
+
+
+def test_scratch_env_puts_pip_cache_and_temp_on_the_install_volume_without_touching_settings(tmp_path) -> None:
+    """IN-11 (E: install): pip's cache and temp go under the install root, process-only, never over a value the person
+    set, and never HF_HOME (an in-process-only HF_HOME would hide the installed models from the readers at run time)."""
+    m = _mod()
+    env = {"TEMP": "D:\\mine"}
+    done = m.scratch_env(tmp_path, env)
+    assert env["PIP_CACHE_DIR"] == str(tmp_path / "cache" / "pip") and env["TMP"] == env["TMPDIR"] == str(tmp_path / "tmp")
+    assert env["TEMP"] == "D:\\mine" and "TEMP" not in done            # the person's own value wins
+    assert (tmp_path / "cache" / "pip").is_dir() and (tmp_path / "tmp").is_dir()
+    assert "HF_HOME" not in env and "HF_HUB_CACHE" not in env
+    assert m.scratch_env(tmp_path, env) == {}                          # second call: nothing changes
+    dry = tmp_path / "dry"
+    m.scratch_env(dry, {}, make=False)
+    assert not dry.exists()                                            # a dry run creates no folder

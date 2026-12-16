@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -261,6 +262,9 @@ def test_git_trusts_only_the_checkout_it_runs_in_on_a_volume_without_owners(tmp_
     if expect:
         assert flags == [f"safe.directory={tmp_path.resolve().as_posix()}"] and seen[-1][1] == "-c"
         assert "config" not in seen[-1] and "--global" not in seen[-1]
+        assert "core.fsmonitor=false" in seen[-1] and f"core.hooksPath={os.devnull}" in seen[-1]   # R3b C1
+    else:
+        assert "core.fsmonitor=false" not in seen[-1]
     m.git(["clone", "x", "y"])
     assert not [a for a in seen[-1] if a.startswith("safe.directory=")]
 

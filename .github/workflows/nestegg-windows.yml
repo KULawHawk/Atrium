@@ -23,11 +23,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Phase 0 read-only check (Windows PowerShell 5.1, as on a new PC)
-        shell: powershell
+      - name: Phase 0 read-only check (PowerShell 7, the only PowerShell a 340 kit runs under)
+        shell: pwsh
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'nestegg_check.log'
-          powershell -NoProfile -ExecutionPolicy Bypass -File "tools\nestegg\Check-AdAstra.ps1" -InstallRoot (Join-Path $env:RUNNER_TEMP 'AdAstra') *>&1 | Tee-Object -FilePath $log
+          pwsh -NoProfile -ExecutionPolicy Bypass -File "tools\nestegg\Check-AdAstra.ps1" -InstallRoot (Join-Path $env:RUNNER_TEMP 'AdAstra') *>&1 | Tee-Object -FilePath $log
           $last = (Get-Content $log | Where-Object { $_ -match '^NESTEGG-CHECK: ' } | Select-Object -Last 1)
           if (-not $last) { Write-Host 'FAIL: no NESTEGG-CHECK verdict line (script did not finish)'; exit 1 }
           Write-Host "verdict: $last"
@@ -52,7 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Phase 1 dry run, then install, then run again (second run must install nothing)
-        shell: powershell
+        shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'AdAstra'
           $f = "tools\nestegg\Install-Prereqs.ps1"
@@ -76,7 +76,7 @@ jobs:
           # dry-run check is unchanged), so a hang or cancel still leaves its output for "Keep the logs" (Jake 11/26).
           $ci = Join-Path $env:RUNNER_TEMP 'nestegg-ci'
           New-Item -ItemType Directory -Force -Path $ci | Out-Null
-          $dry = powershell -NoProfile -ExecutionPolicy Bypass -File $f -InstallRoot $root -DryRun *>&1 | ForEach-Object { Add-Content -LiteralPath (Join-Path $ci 'dry_run.log') -Value "$_"; $_ } | Tee-Object -Variable d
+          $dry = pwsh -NoProfile -ExecutionPolicy Bypass -File $f -InstallRoot $root -DryRun *>&1 | ForEach-Object { Add-Content -LiteralPath (Join-Path $ci 'dry_run.log') -Value "$_"; $_ } | Tee-Object -Variable d
           if (Test-Path $root) { Write-Host 'FAIL: the dry run created the install folder'; exit 1 }
           # Tesseract (Jake 11/23 12:17 AM, A): fetch UB Mannheim's official release file, check it against the
           # fingerprint written in Install-Prereqs.ps1, and place it where the installer looks. A mismatch fails the job.
@@ -92,13 +92,13 @@ jobs:
           $tgot = (Get-FileHash -LiteralPath $tdest -Algorithm SHA256).Hash.ToLower()
           if ($tgot -ne $tsha) { Write-Host "FAIL: downloaded $tname sha256 $tgot is not the recorded $tsha"; exit 1 }
           Write-Host "  Tesseract installer fetched and matches the recorded sha256 $tsha"
-          $one = powershell -NoProfile -ExecutionPolicy Bypass -File $f -InstallRoot $root -AssumeYes *>&1 | ForEach-Object { Add-Content -LiteralPath (Join-Path $ci 'first_run.log') -Value "$_"; $_ } | Tee-Object -Variable o
+          $one = pwsh -NoProfile -ExecutionPolicy Bypass -File $f -InstallRoot $root -AssumeYes *>&1 | ForEach-Object { Add-Content -LiteralPath (Join-Path $ci 'first_run.log') -Value "$_"; $_ } | Tee-Object -Variable o
           $v1 = ($o | Where-Object { "$_" -match '^NESTEGG-PREREQS: ' } | Select-Object -Last 1)
           Write-Host "first run: $v1"
           if ("$v1" -ne 'NESTEGG-PREREQS: PASS') { $o | ForEach-Object { Write-Host "  | $_" } }
           if ("$v1" -ne 'NESTEGG-PREREQS: PASS') { exit 1 }
           if (-not (Test-Path (Join-Path $root '.adastra\prereqs.json'))) { Write-Host 'FAIL: prereqs.json not written'; exit 1 }
-          $two = powershell -NoProfile -ExecutionPolicy Bypass -File $f -InstallRoot $root *>&1 | ForEach-Object { Add-Content -LiteralPath (Join-Path $ci 'second_run.log') -Value "$_"; $_ } | Tee-Object -Variable t
+          $two = pwsh -NoProfile -ExecutionPolicy Bypass -File $f -InstallRoot $root *>&1 | ForEach-Object { Add-Content -LiteralPath (Join-Path $ci 'second_run.log') -Value "$_"; $_ } | Tee-Object -Variable t
           $v2 = ($t | Where-Object { "$_" -match '^NESTEGG-PREREQS: ' } | Select-Object -Last 1)
           if ("$v2" -ne 'NESTEGG-PREREQS: PASS') { Write-Host "FAIL: second run $v2"; exit 1 }
           if ($t | Where-Object { "$_" -match 'installing winget package' }) { Write-Host 'FAIL: second run installed something'; exit 1 }
@@ -131,7 +131,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the reader's engines (CPU torch, as on a PC with no NVIDIA card)
-        shell: powershell
+        shell: pwsh
         run: |
           $t0 = Get-Date
           python -m pip install --upgrade pip
@@ -144,7 +144,7 @@ jobs:
           $mb = [math]::Round(((Get-ChildItem $sp -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB)
           Write-Host ("TIMING engines-install {0:N0} s, site-packages {1} MB" -f ((Get-Date) - $t0).TotalSeconds, $mb)
       - name: Measure the pinned files
-        shell: powershell
+        shell: pwsh
         env:
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
         run: |
@@ -159,7 +159,7 @@ jobs:
           if ($n -lt 11) { Write-Host "FAIL: only $n MEASURED lines (want 9 TrOCR files + Kraken file + Kraken licence)"; exit 1 }
           exit 0
       - name: Fetch, verify and load offline (every pin must be filled in)
-        shell: powershell
+        shell: pwsh
         env:
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
         run: |
@@ -197,7 +197,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Dry run of every part, then a real build of the atrium part
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
           foreach ($r in 'Conclave','locutus','sequoia','obsidian') { New-Item -ItemType Directory -Force -Path (Join-Path 'src' $r) | Out-Null }
@@ -235,7 +235,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Home copy, then the pre-#104 installer (must fail), then this branch's (must pass)
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
           $h = 'src\atrium\tools\nestegg\ci_saved_copy_install.py'

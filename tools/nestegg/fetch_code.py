@@ -138,6 +138,8 @@ def git(args: list[str], cwd: Path | None = None, extra_c: list[str] | None = No
     if cwd is not None and needs_safe_directory(cwd):
         # this one checkout only (the one the installer made), for this one command: nothing written to any git config
         cmd += ["-c", f"safe.directory={Path(cwd).resolve().as_posix()}"]
+        # a reused checkout on such a volume is not proven ours: planted hooks and a file-system monitor must not run (R3b C1)
+        cmd += ["-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}"]
     for c in extra_c or []:
         cmd += ["-c", c]
     cmd += args
