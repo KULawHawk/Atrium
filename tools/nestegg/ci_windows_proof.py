@@ -14,7 +14,7 @@ saved_copies.py functions and the free-space lines of Install-AdAstra.ps1 agains
   7  no room for that copy is a named FAIL, and no INDEX entry claims the missing file
   8  a streamed release file (fake gh, no network) is joined once, checked, and linked
   9  the Doctor's report names each home file linked or separate
-  10 the free-space lines of Install-AdAstra.ps1 (Windows PowerShell 5.1): PASS on a tiny need, a named FAIL that
+  10 the free-space lines of Install-AdAstra.ps1 (PowerShell 7, the only PowerShell a 340 kit runs under): PASS on a tiny need, a named FAIL that
      stops on a huge one, nothing in a dry run, and Held-GB counts linked bytes once
   11 a real refused link across drives, when --other-drive names a writable folder on another drive
 
@@ -176,7 +176,7 @@ def proof(work: Path, other: Path | None, r: Rows) -> None:
     if WIN:
         ps_lines(work, r)
     else:
-        r.row("SKIP", "10 free-space lines (PowerShell)", "not Windows: Windows PowerShell 5.1 is not here")
+        r.row("SKIP", "10 free-space lines (PowerShell)", "not Windows: PowerShell 7 is not here")
 
     # 11: a real refused link across drives
     if other is None:
@@ -200,6 +200,10 @@ def ps_lines(work: Path, r: Rows) -> None:
         r.row("FAIL", "10 free-space lines (PowerShell)", "could not find the functions in Install-AdAstra.ps1")
         return
     done = re.search(r"(?m)^function Done.*$", src).group(0)
+    pwsh = os.environ.get("ADASTRA_PWSH") or shutil.which("pwsh")   # PowerShell 7 only (PC-17); never the stock 5.1
+    if not pwsh:
+        r.row("FAIL", "10 free-space lines (PowerShell)", "PowerShell 7 (pwsh) was not found; set ADASTRA_PWSH to it")
+        return
     root = work / "psroot"
     root.mkdir(parents=True, exist_ok=True)
     (root / "a.bin").write_bytes(b"x" * 4096)
@@ -210,7 +214,7 @@ def ps_lines(work: Path, r: Rows) -> None:
         script.write_text("$ErrorActionPreference = 'Stop'\n"
                           f"$InstallRoot = '{root}'\n$here = '{HERE}'\n$DryRun = ${'true' if dry else 'false'}\n"
                           f"{done}\n{m.group(1)}\n{call}\n", encoding="utf-8")
-        p = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        p = subprocess.run([pwsh, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
                            capture_output=True, text=True)
         return p.returncode, (p.stdout + p.stderr).strip()
     rc, out = run("Need-Free 'phase 9' 0.001", False)
