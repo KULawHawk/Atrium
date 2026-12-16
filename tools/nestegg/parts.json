@@ -9,7 +9,10 @@
     "about": "Known-good lists and measured hashes in locks/ (copied byte for byte from the package accounting thread's backup; locks/SOURCE_SHA256.txt has the source hashes). One set of lists: changes are made there and copied here.",
     "linux_only": "^(nvidia-.*|cuda-.*|triton)$",
     "cuda_local": "^cu[0-9]+$",
-    "windows_extras": {"colorama": {"version": "0.4.6", "when": ["click", "tqdm", "colorlog"], "why": "these use colorama only on Windows, so a list measured on Linux leaves it out; pip check on Windows names anything else"}}
+    "windows_extras": {"colorama": {"version": "0.4.6", "when": ["click", "tqdm", "colorlog", "pytest"], "why": "these use colorama only on Windows, so a list measured on Linux leaves it out; pip check on Windows names anything else"},
+      "pywin32": {"version": "312", "when": ["mpire", "docling-parse"], "sha256": ["c53e878d15a1c44788082bfe712a905433473aa38f86375b7cf8b45e3acbaaf9"], "file": "pywin32-312-cp313-cp313-win_amd64.whl", "source": "https://pypi.org/project/pywin32/312/ (hash read from the PyPI JSON API and re-computed on the downloaded wheel, 12/16/2026; CPython 3.13 win_amd64 only)", "why": "mpire 2.10.2 (>=301) and docling-parse 5.11.0 (>=305) require it on Windows only, so a list measured on Linux leaves it out and pip check fails the Docling part (IN-11 v4, 12/16)"},
+      "pyreadline3": {"version": "3.5.6", "when": ["pix2tex"], "sha256": ["8449b734232e42a5dcd74048e39b60db2839a4c38cf3ae2bf7707d58b5389c0d"], "file": "pyreadline3-3.5.6-py3-none-any.whl", "source": "https://pypi.org/project/pyreadline3/3.5.6/ (hash read from the PyPI JSON API 12/16/2026)", "why": "pix2tex 0.1.4 requires pyreadline3>=3.4.1 on Windows only (FormulaLens)"},
+      "pywin32-ctypes": {"version": "0.2.3", "when": ["keyring"], "sha256": ["8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8"], "file": "pywin32_ctypes-0.2.3-py3-none-any.whl", "source": "https://pypi.org/project/pywin32-ctypes/0.2.3/ (hash read from the PyPI JSON API 12/16/2026)", "why": "keyring 25.7.0 requires pywin32-ctypes>=0.2.0 on Windows only (HtrHosted, launcher)"}}
   },
   "gate3_constraints": {
     "file": "Conclave/docs/pod_provisioning/venv-gate3-freeze.txt",
