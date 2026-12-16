@@ -244,3 +244,27 @@ def test_no_secret_no_delete_no_global_git_config() -> None:
     for bad in ("rmtree", "os.remove", "unlink(", "--global", "--system", "token", "GH_TOKEN"):
         assert bad not in src, bad
     assert 'GIT_TERMINAL_PROMPT="0"' in src  # a missing sign-in is a FAIL row, never a hidden prompt
+
+
+@pytest.mark.parametrize("fs,expect", [("exFAT", True), ("FAT32", True), ("", True), ("NTFS", False), ("ntfs", False), (None, False)])
+def test_git_trusts_only_the_checkout_it_runs_in_on_a_volume_without_owners(tmp_path, monkeypatch, fs, expect) -> None:
+    """IN-11 v4 and v6c phase 2 on E: (exFAT): git called the installer's own clone 'dubious ownership'. On a Windows
+    volume that is not NTFS (or unreadable) every git call in a checkout gets a command-line safe.directory for that one
+    folder; NTFS and non-Windows get nothing; a call with no checkout (clone) gets nothing; no git config is written."""
+    m = _mod()
+    seen: list[list[str]] = []
+    monkeypatch.setattr(m, "fs_name", lambda p: fs)
+    monkeypatch.setattr(m.subprocess, "run", lambda argv, **kw: seen.append(list(argv)) or subprocess.CompletedProcess(argv, 0, "", ""))
+    m.git(["rev-parse", "HEAD"], cwd=tmp_path)
+    flags = [a for a in seen[-1] if a.startswith("safe.directory=")]
+    assert bool(flags) is expect
+    if expect:
+        assert flags == [f"safe.directory={tmp_path.resolve().as_posix()}"] and seen[-1][1] == "-c"
+        assert "config" not in seen[-1] and "--global" not in seen[-1]
+    m.git(["clone", "x", "y"])
+    assert not [a for a in seen[-1] if a.startswith("safe.directory=")]
+
+
+def test_fs_name_is_none_off_windows() -> None:
+    m = _mod()
+    assert m.fs_name(Path(".")) is None and m.needs_safe_directory(Path(".")) is False
