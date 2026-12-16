@@ -392,7 +392,7 @@ def test_engine_file_linux_markers_must_be_dropped_on_windows(tmp_path, monkeypa
     lists.mkdir(parents=True)
     (lists / "_marker_cli_py3.13.txt").write_text("six==1.17.0\ntriton==3.9.0\nodd-pkg==1.0\n")
     monkeypatch.setattr(m, "LOCKS", tmp_path / "locks")
-    m.CFG_LOCK.update({"linux_only": "^(nvidia-.*|triton)$"})
+    m.CFG_LOCK.update({"lock": {"linux_only": "^(nvidia-.*|triton)$"}})
     (tmp_path / "src" / "Conclave" / "s").mkdir(parents=True)
     (tmp_path / "src" / "Conclave" / "s" / "engine_requirements.txt").write_text(body)
     part = {"name": "MarkerPdf", "repo": "Conclave", "side_env": {"name": "marker", "python": "3.13", "packages": [],
@@ -402,7 +402,7 @@ def test_engine_file_linux_markers_must_be_dropped_on_windows(tmp_path, monkeypa
     out = capsys.readouterr().out
     assert rep.fails == 1 and "odd-pkg" in out and "Linux-only" in out
     # the other direction: the rule drops a package on Windows that the spoke's file installs there
-    m.CFG_LOCK.update({"linux_only": "^(nvidia-.*|triton|odd-pkg|six)$"})
+    m.CFG_LOCK.update({"lock": {"linux_only": "^(nvidia-.*|triton|odd-pkg|six)$"}})
     rep = m.Report()
     m.side_envs(rep, part, tmp_path / "src", tmp_path / "envs", tmp_path / "l", Path("py"))
     out = capsys.readouterr().out
@@ -423,7 +423,7 @@ def test_engine_file_markers_are_honoured_per_platform(tmp_path, monkeypatch, ca
     lists.mkdir(parents=True)
     (lists / "_marker_cli_py3.13.txt").write_text("six==1.17.0\ntriton==3.9.0\ncolorama==0.4.6\n")
     monkeypatch.setattr(m, "LOCKS", tmp_path / "locks")
-    m.CFG_LOCK.update({"linux_only": "^(nvidia-.*|cuda-.*|triton)$"})
+    m.CFG_LOCK.update({"lock": {"linux_only": "^(nvidia-.*|cuda-.*|triton)$"}})
     (tmp_path / "src" / "Conclave" / "s").mkdir(parents=True)
     (tmp_path / "src" / "Conclave" / "s" / "engine_requirements.txt").write_text(body)
     part = {"name": "MarkerPdf", "repo": "Conclave", "side_env": {"name": "marker", "python": "3.13", "packages": [],
@@ -2357,3 +2357,96 @@ def test_engine_and_paddle_side_env_hold_on_arm(tmp_path: Path, monkeypatch, cap
     out = capsys.readouterr().out
     assert "HOLD  OcrPaddle side env" in out and "measured on x86 only, not on linux_aarch64" in out
     assert "PASS  OcrPaddle side env" not in out
+
+
+# --- IN-11 v4 failed on 340 at 16:02 CT 12/16: two bugs the old fakes could not see -------------------------------------
+# (1) side_envs read CFG_LOCK["linux_only"], but CFG_LOCK is the whole parts.json, so the key is CFG_LOCK["lock"]["linux_only"]:
+#     KeyError at MarkerPdf's side env, every later part never ran. The old tests filled CFG_LOCK with the same wrong flat
+#     shape, so they passed. (2) mpire and docling-parse need pywin32 on Windows only; a Linux-measured list leaves it out.
+
+
+def test_cfg_lock_lookups_use_the_real_parts_json_shape() -> None:
+    """Every literal CFG_LOCK["key"] in install_parts.py must be a top-level key of parts.json (the whole file is loaded into it)."""
+    import ast
+    tree = ast.parse((NESTEGG / "install_parts.py").read_text(encoding="utf-8"))
+    keys = [n.slice.value for n in ast.walk(tree) if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
+            and n.value.id == "CFG_LOCK" and isinstance(n.slice, ast.Constant)]
+    assert keys, "the scan found no CFG_LOCK lookups at all: the guard itself is broken"
+    assert [k for k in keys if k not in PARTS] == []
+    assert set(PARTS["lock"]) >= {"linux_only", "cuda_local", "windows_extras"}  # and these are what sits one level down
+
+
+def test_side_env_engine_check_works_on_the_real_parts_json_shape(tmp_path, monkeypatch, capsys) -> None:
+    m = _mod()
+    m.CFG_LOCK.clear()
+    m.CFG_LOCK.update(PARTS)  # exactly what main() does: the whole parts.json
+    body = 'six==1.17.0 \\\n    --hash=sha256:aa\ntriton==3.9.0 ; sys_platform == "linux" \\\n    --hash=sha256:bb\n'
+    lists = tmp_path / "locks" / "lists"
+    lists.mkdir(parents=True)
+    (lists / "_marker_cli_py3.13.txt").write_text("six==1.17.0\ntriton==3.9.0\n")
+    monkeypatch.setattr(m, "LOCKS", tmp_path / "locks")
+    (tmp_path / "src" / "Conclave" / "s").mkdir(parents=True)
+    (tmp_path / "src" / "Conclave" / "s" / "engine_requirements.txt").write_text(body)
+    part = {"name": "MarkerPdf", "repo": "Conclave", "side_env": {"name": "marker", "python": "3.13", "packages": [],
+            "check": ["marker_single", "--help"], "engine_file": "s/engine_requirements.txt"}}
+    monkeypatch.setattr(m, "lock_reqs", lambda pins, *a: ([], ["stop"]))
+    monkeypatch.setattr(m, "load_sums", lambda win: {})
+    for win in (True, False):
+        monkeypatch.setattr(m, "WIN", win)
+        rep = m.Report()
+        m.side_envs(rep, part, tmp_path / "src", tmp_path / "envs", tmp_path / "l", Path("py"))  # must not raise KeyError
+        assert "stop" in capsys.readouterr().out  # it got all the way to the lock step
+
+
+def test_pywin32_is_added_on_windows_only_when_a_dependent_is_listed() -> None:
+    m = _mod()
+    ex = PARTS["lock"]["windows_extras"]["pywin32"]
+    assert ex["when"] == ["mpire", "docling-parse"] and ex["version"] == "312" and len(ex["sha256"]) == 1
+    sums = {("mpire", "2.10.2"): ["aa"], ("docling-parse", "5.11.0"): ["bb"], ("six", "1.17.0"): ["cc"]}
+    for pins in ({"mpire": "2.10.2"}, {"docling-parse": "5.11.0"}, {"mpire": "2.10.2", "docling-parse": "5.11.0"}):
+        lines, probs = m.lock_reqs(pins, PARTS, True, sums)
+        assert probs == [] and any(x == f"pywin32==312 --hash=sha256:{ex['sha256'][0]}" for x in lines)
+    assert not any(x.startswith("pywin32") for x in m.lock_reqs({"six": "1.17.0"}, PARTS, True, sums)[0])
+    assert not any(x.startswith("pywin32") for x in m.lock_reqs({"mpire": "2.10.2"}, PARTS, False, sums)[0])  # Linux never gets it
+    assert "pywin32" not in {k[0] for k in sums}  # the shared sums dict passed in is not changed
+    # a pywin32 the list itself already pins is left alone
+    lines, _ = m.lock_reqs({"mpire": "2.10.2", "pywin32": "311"}, PARTS, True, {**sums, ("pywin32", "311"): ["zz"]})
+    assert [x for x in lines if x.startswith("pywin32")] == ["pywin32==311 --hash=sha256:zz"]
+
+
+def test_docling_locks_on_windows_with_pywin32_and_pip_check_would_find_nothing_missing() -> None:
+    m = _mod()
+    m.CFG_LOCK.clear()
+    m.CFG_LOCK.update(PARTS)
+    part = next(p for p in PARTS["parts"] if p["name"] == "Docling")
+    pins = m.read_list(NESTEGG / "locks" / "lists" / f"Docling_py{part['python']}.txt")
+    assert pins["mpire"] == "2.10.2" and pins["docling-parse"] == "5.11.0" and "pywin32" not in pins
+    lines, probs = m.lock_reqs(pins, PARTS, True, m.load_sums(True))
+    assert not any("pywin32" in p for p in probs)
+    assert any(x.startswith("pywin32==312 --hash=sha256:c53e878d") for x in lines)
+
+
+def test_every_windows_only_dependency_of_the_real_lists_is_covered() -> None:
+    """The IN-11 v4 pip-check finds (12/16, from PyPI metadata of every pinned package, Windows + the list's Python):
+    Docling mpire/docling-parse -> pywin32, FormulaLens pix2tex -> pyreadline3, HtrHosted + launcher keyring ->
+    pywin32-ctypes, MinerU pytest -> colorama. Each must come out of lock_reqs on Windows with a measured hash."""
+    import re
+    m = _mod()
+    sums = m.load_sums(True)
+    want = {"Docling_py3.13.txt": "pywin32", "FormulaLens_py3.13.txt": "pyreadline3", "HtrHosted_py3.13.txt": "pywin32-ctypes",
+            "launcher_py3.13.txt": "pywin32-ctypes", "MinerU_py3.13.txt": "colorama"}
+    for lst, pkg in want.items():
+        pins = m.read_list(NESTEGG / "locks" / "lists" / lst)
+        lines, probs = m.lock_reqs(pins, PARTS, True, sums)
+        assert not [p for p in probs if pkg in p], (lst, probs)
+        assert any(re.match(rf"{re.escape(pkg)}==\S+ --hash=sha256:[0-9a-f]{{64}}", x) for x in lines), (lst, pkg)
+        assert not any(x.startswith(pkg + "==") for x in m.lock_reqs(pins, PARTS, False, m.load_sums(False))[0]
+                       if pkg in ("pywin32", "pyreadline3", "pywin32-ctypes"))  # never on Linux
+
+
+def test_windows_extras_entries_are_complete() -> None:
+    for n, x in PARTS["lock"]["windows_extras"].items():
+        assert x["version"] and x["when"] and x["why"], n
+        if n != "colorama":  # colorama's hash is in the saved Windows hash file; the rest carry their own, with the source
+            assert x["sha256"] and all(len(h) == 64 and set(h) <= set("0123456789abcdef") for h in x["sha256"]), n
+            assert x["source"].startswith("https://pypi.org/project/") and x["file"].endswith(".whl"), n

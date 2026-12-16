@@ -275,6 +275,8 @@ def lock_reqs(pins: dict[str, str], cfg: dict, win: bool, sums: dict,
         for n, x in lk["windows_extras"].items():
             if n not in pins and any(t in pins for t in x["when"]):
                 pins[n] = x["version"]
+                if x.get("sha256"):  # a Windows-only package no Linux-measured list or saved hash file carries: its hashes live in parts.json
+                    sums = {**sums, (n, x["version"]): list(x["sha256"])}
     lines = []
     locals_ = sorted({v.partition("+")[2] for v in pins.values() if re.match(lk["cuda_local"], v.partition("+")[2])})
     for tag in locals_:  # +cu124 files live only on PyTorch's own index; the hash still decides what is accepted
@@ -808,12 +810,12 @@ def side_envs(rep: Report, part: dict, src: Path, envs: Path, log: Path, py: Pat
                 diff = sorted(set(own.items()) ^ set(pins.items()))[:6]
                 rep.row("FAIL", f"{label} not locked", f"{se['engine_file']} and the saved list {lst} disagree: {diff}")
                 return
-            elif bad := sorted(n for n in engine_linux_only(ef) if not re.match(CFG_LOCK["linux_only"], n)):
+            elif bad := sorted(n for n in engine_linux_only(ef) if not re.match(CFG_LOCK["lock"]["linux_only"], n)):  # CFG_LOCK is the whole parts.json: the rule sits under "lock"
                 # the spoke says Linux-only, but the Windows build would still try to install them: the two disagree
                 rep.row("FAIL", f"{label} not locked", f"{se['engine_file']} marks {bad} Linux-only; the installer's "
-                        f"linux_only rule ({CFG_LOCK['linux_only']}) does not leave them out on Windows")
+                        f"linux_only rule ({CFG_LOCK['lock']['linux_only']}) does not leave them out on Windows")
                 return
-            elif extra := sorted(n for n in own if re.match(CFG_LOCK["linux_only"], n) and n not in engine_linux_only(ef)):
+            elif extra := sorted(n for n in own if re.match(CFG_LOCK["lock"]["linux_only"], n) and n not in engine_linux_only(ef)):
                 # the installer would skip them on Windows while the spoke's own setup installs them there
                 rep.row("FAIL", f"{label} not locked", f"the installer's linux_only rule drops {extra} on Windows, but "
                         f"{se['engine_file']} does not mark them Linux-only")

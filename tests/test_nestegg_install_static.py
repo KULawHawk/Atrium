@@ -93,3 +93,16 @@ def test_doctor_cmd_finds_the_install_root_from_its_own_place() -> None:
     assert r'for %%I in ("%~dp0..\..\..\..") do set "ADASTRA_ROOT=%%~fI"' in body
     assert 'install_finish.py" doctor --root "%ADASTRA_ROOT%"' in body
     assert "Install-AdAstra.ps1" in (NESTEGG / "Install AdAstra.cmd").read_text(encoding="ascii")
+
+
+def test_every_windows_entry_point_runs_the_pinned_pwsh_7_never_the_stock_powershell() -> None:
+    """Every 340 kit runs PowerShell 7 only (RULEBOOK PC-17): the double-click .cmd files and the Windows proof."""
+    for name, ps in (("Check AdAstra.cmd", "Check-AdAstra.ps1"), ("Install AdAstra.cmd", "Install-AdAstra.ps1")):
+        body = (NESTEGG / name).read_text(encoding="ascii")
+        code = [ln for ln in body.splitlines() if not ln.lstrip().lower().startswith("rem ")]
+        assert not any(ln.lstrip().lower().startswith("powershell") for ln in code), name
+        assert r"pwsh-7.6.11\pwsh.exe" in body and "if not defined ADASTRA_PWSH" in body
+        assert 'if not exist "%ADASTRA_PWSH%"' in body and "exit /b 1" in body       # missing pwsh stops, never falls back
+        assert f'"%ADASTRA_PWSH%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0{ps}" %*' in body
+    proof = (NESTEGG / "ci_windows_proof.py").read_text(encoding="utf-8")
+    assert "powershell.exe" not in proof and 'shutil.which("pwsh")' in proof and "ADASTRA_PWSH" in proof

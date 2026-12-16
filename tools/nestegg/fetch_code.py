@@ -115,8 +115,29 @@ def load_pins(path: Path) -> tuple[dict | None, list[str]]:
     return (None if probs else doc), probs
 
 
+def fs_name(path: Path) -> str | None:
+    """The file-system name of the volume holding `path` ('NTFS', 'exFAT', ...); '' if Windows cannot say; None off Windows."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    root = os.path.splitdrive(os.path.abspath(path))[0] + "\\"
+    buf = ctypes.create_unicode_buffer(64)
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(root, None, 0, None, None, None, buf, 64)
+    return buf.value if ok else ""
+
+
+def needs_safe_directory(path: Path) -> bool:
+    """exFAT/FAT keep no file owner, so git calls every checkout there 'dubious ownership' and refuses it (the IN-11 v4 phase-2
+    failure on E:). True on a Windows volume that is not NTFS (or whose type cannot be read)."""
+    name = fs_name(path)
+    return name is not None and name.upper() != "NTFS"
+
+
 def git(args: list[str], cwd: Path | None = None, extra_c: list[str] | None = None) -> subprocess.CompletedProcess:
     cmd = ["git"]
+    if cwd is not None and needs_safe_directory(cwd):
+        # this one checkout only (the one the installer made), for this one command: nothing written to any git config
+        cmd += ["-c", f"safe.directory={Path(cwd).resolve().as_posix()}"]
     for c in extra_c or []:
         cmd += ["-c", c]
     cmd += args
