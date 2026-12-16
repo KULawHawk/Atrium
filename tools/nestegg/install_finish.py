@@ -120,7 +120,8 @@ class WindowsShell:
     variables only, so no path can change what the PowerShell text does."""
 
     def _ps(self, script: str, env: dict | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        # the IN-11 launcher sets ADASTRA_PWSH to the pinned pwsh 7 (every 340 kit runs PowerShell 7 only); outside it the stock one
+        return subprocess.run([os.environ.get("ADASTRA_PWSH") or "powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                               capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=120)
 
     def folders(self) -> tuple[Path, Path]:

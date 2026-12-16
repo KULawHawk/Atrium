@@ -375,3 +375,23 @@ def test_readers_listing_fails_loudly_without_the_installed_conclave(inst, monke
     monkeypatch.setenv("FAKE_NO_SWITCHES", "1")
     assert m.main(["readers", "--root", str(lay.root)]) == 1
     assert capsys.readouterr().out.startswith("NESTEGG-READERS: FAIL")
+
+
+def test_windows_shell_uses_the_pinned_pwsh_when_the_launcher_sets_it(monkeypatch) -> None:
+    m = _mod()
+    seen: list[list[str]] = []
+
+    def fake_run(argv, **kw):
+        seen.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    monkeypatch.setenv("ADASTRA_PWSH", r"C:\tools\pwsh-7.6.11\pwsh.exe")
+    m.WindowsShell()._ps("1")
+    assert seen[-1][0] == r"C:\tools\pwsh-7.6.11\pwsh.exe"
+    monkeypatch.delenv("ADASTRA_PWSH")
+    m.WindowsShell()._ps("1")
+    assert seen[-1][0] == "powershell"          # outside the launcher nothing changes
+    monkeypatch.setenv("ADASTRA_PWSH", "")
+    m.WindowsShell()._ps("1")
+    assert seen[-1][0] == "powershell"          # an empty value is no value
