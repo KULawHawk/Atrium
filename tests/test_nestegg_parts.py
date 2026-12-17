@@ -614,7 +614,7 @@ def _built(tmp_path, monkeypatch, part, status, tools=None, test_rc=0, plat="lin
     monkeypatch.setattr(m, "LOCKS", locks)
     m.CFG_LOCK.update(PARTS)
     monkeypatch.setattr(m, "base_python", lambda v: ["py"])
-    monkeypatch.setattr(m, "run", lambda cmd, *a, **k: test_rc if "pytest" in map(str, cmd) and "-q" in map(str, cmd) else 0)
+    monkeypatch.setattr(m, "run", lambda cmd, *a, **k: test_rc if "pytest" in map(str, cmd) and "-v" in map(str, cmd) else 0)
     monkeypatch.setattr(m, "closure", lambda repo, roots: [])
     monkeypatch.setattr(m, "probe", lambda *a, **k: None)
     monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
@@ -2562,3 +2562,70 @@ def test_scratch_env_puts_pip_cache_and_temp_on_the_install_volume_without_touch
     dry = tmp_path / "dry"
     m.scratch_env(dry, {}, make=False)
     assert not dry.exists()                                            # a dry run creates no folder
+
+
+# ---------------------------------------------------------------- IN-11 v6c failure (12/17): Hello guard, test names, exFAT, lists
+def test_parts_tests_run_verbose_with_the_no_hello_guard() -> None:
+    m = _mod()
+    cmd = m.pytest_cmd("py", ["-p", "no:pytest-qt"])
+    assert cmd[:3] == ["py", "-m", "pytest"] and "-v" in cmd and cmd[cmd.index("adastra_nohello") - 1] == "-p" and cmd[-1] == "tests"
+    env = m.pytest_env()
+    assert str(NESTEGG / "guards") in env["PYTHONPATH"].split(os.pathsep) and env["PYTHONFAULTHANDLER"] == "1"
+    src = (NESTEGG / "install_parts.py").read_text(encoding="utf-8")
+    assert src.count("pytest_cmd(") >= 2 and '"-m", "pytest"' in src and src.count('"-m", "pytest"') == 1  # one place builds it
+
+
+def test_no_hello_guard_refuses_both_windows_hello_doors(monkeypatch) -> None:
+    import sys
+    import types
+    spec = importlib.util.spec_from_file_location("adastra_nohello", NESTEGG / "guards" / "adastra_nohello.py")
+    g = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(g)
+    hello = types.ModuleType("obsidian.hello")
+    hello._WinNCrypt = object
+    fido = types.ModuleType("fido2.client.windows")
+    fido.WindowsClient = object
+    for name, mod in (("obsidian", types.ModuleType("obsidian")), ("obsidian.hello", hello), ("fido2", types.ModuleType("fido2")),
+                      ("fido2.client", types.ModuleType("fido2.client")), ("fido2.client.windows", fido)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    g.install()
+    assert hello._WinNCrypt is not object and fido.WindowsClient is not object
+    for door in (hello._WinNCrypt, fido.WindowsClient):
+        with pytest.raises(Exception, match="Windows Hello is switched off"):
+            door()
+
+
+def test_no_hello_guard_is_harmless_where_the_libraries_are_absent() -> None:
+    spec = importlib.util.spec_from_file_location("adastra_nohello", NESTEGG / "guards" / "adastra_nohello.py")
+    g = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(g)
+    g.install()                      # neither library present in the test environment: no error
+
+
+def test_scratch_env_turns_symlinks_off_only_on_a_volume_without_them(tmp_path, monkeypatch) -> None:
+    """IN-11 v6c: the first model download on exFAT E: died with [WinError 1]; process-only, never over the person's value."""
+    m = _mod()
+    monkeypatch.setattr(m, "_volume_without_symlinks", lambda root: True)
+    env = {"HF_HUB_DISABLE_SYMLINKS_WARNING": "0"}
+    done = m.scratch_env(tmp_path, env)
+    assert env["HF_HUB_DISABLE_SYMLINKS"] == "1" and done["HF_HUB_DISABLE_SYMLINKS"] == "1"
+    assert env["HF_HUB_DISABLE_SYMLINKS_WARNING"] == "0"            # the person's own value wins
+    monkeypatch.setattr(m, "_volume_without_symlinks", lambda root: False)
+    env2: dict = {}
+    m.scratch_env(tmp_path, env2)
+    assert "HF_HUB_DISABLE_SYMLINKS" not in env2                     # NTFS: untouched
+    assert "HF_HOME" not in env and "HF_HOME" not in env2
+
+
+def test_volume_check_is_false_off_windows(tmp_path) -> None:
+    if os.name != "nt":
+        assert _mod()._volume_without_symlinks(tmp_path) is False
+
+
+def test_apexbridge_and_launcher_lists_carry_what_pip_check_wants() -> None:
+    """IN-11 v6c: 'conclave-lensrunner requires packaging' (apexbridge) and launcher's tzdata (Windows)."""
+    for sub in ("lists", "candidates/torch215"):
+        ap = (LOCKS / sub / "apexbridge_py3.13.txt").read_text(encoding="utf-8")
+        la = (LOCKS / sub / "launcher_py3.13.txt").read_text(encoding="utf-8")
+        assert any(x.startswith("packaging==") for x in ap.splitlines()), sub
+        assert any(x.startswith("tzdata==") for x in la.splitlines()), sub

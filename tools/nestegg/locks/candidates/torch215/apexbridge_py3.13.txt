@@ -47,6 +47,7 @@ nvidia-nvjitlink==13.5.37
 nvidia-nvshmem-cu13==3.7.2
 nvidia-nvtx==13.2.86
 opentelemetry-api==1.45.2
+packaging==26.3
 pdf2image==1.17.0
 pdfminer-six==20260107
 pdfplumber==0.11.11
