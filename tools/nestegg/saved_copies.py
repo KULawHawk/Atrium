@@ -700,10 +700,6 @@ def main(argv: list[str] | None = None) -> int:
     return pull(a.to, cfg, {x for x in a.only.split(",") if x} or None)
 
 
-if __name__ == "__main__":
-    sys.exit(main())
-
-
 USER_AGENT = "AdAstra-nestegg/1 (saved copies; +https://github.com/KULawHawk/Atrium)"
 
 
@@ -714,3 +710,8 @@ def _download(url: str, to: Path) -> None:
     opener.addheaders = [("User-Agent", USER_AGENT)]
     urllib.request.install_opener(opener)
     urllib.request.urlretrieve(url, to)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+

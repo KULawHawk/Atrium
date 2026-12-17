@@ -799,3 +799,9 @@ def test_source_pin_lists_every_hash_list() -> None:
     on_disk = {f"tools/nestegg/locks/{f.name}" for f in (NESTEGG / "locks").glob("SHA256SUMS_*.txt")}
     pinned = {s for s in sp.FILES if s.startswith("tools/nestegg/locks/SHA256SUMS_")}
     assert on_disk and on_disk == pinned, sorted(on_disk ^ pinned)
+
+
+def test_download_helper_is_defined_before_the_script_entry_point() -> None:
+    """Run as a script, saved_copies.py calls main() at import time; _download must already exist by then."""
+    src = (Path(__file__).resolve().parents[1] / "tools" / "nestegg" / "saved_copies.py").read_text(encoding="utf-8")
+    assert src.index("def _download(") < src.index('if __name__ == "__main__":')
