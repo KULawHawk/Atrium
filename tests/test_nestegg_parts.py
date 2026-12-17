@@ -366,9 +366,92 @@ def test_workbench_run_button_points_at_the_harness_env(tmp_path, monkeypatch, c
 
 def test_workbench_harness_script_never_overwrites_a_chosen_value() -> None:
     src = (NESTEGG / "workbench_harness.py").read_text(encoding="utf-8")
-    assert "if current is None:\n        save_user_value" in src  # writes only when blank
+    assert "if current is None:\n        keep_copy(path)\n        save_user_value" in src  # writes only when blank, after keeping a copy
     assert "harness_python_reader(schema, layers)()" in src  # reads back through the Workbench's own resolver
     assert '"-m", "conclave_harness_adapters.pipeline_run", "--help"' in src
+
+
+def _wbh_with_fake_workbench(tmp_path: Path, monkeypatch, store: dict, settings: Path):
+    import importlib.util
+    import types
+    mods = {
+        "conclave_workbench": types.ModuleType("conclave_workbench"),
+        "conclave_workbench.pages": types.ModuleType("p"), "conclave_workbench.pages.settings": types.ModuleType("s"),
+        "conclave_workbench.pages.settings.catalog": types.SimpleNamespace(
+            HARNESS_PYTHON_KEY="harness.python", HARNESS_READER_ENVS_KEY="harness.reader_envs",
+            phase_a_defaults=lambda s, x: {}, workbench_schema=lambda x: None),
+        "conclave_workbench.pages.settings.provenance": types.SimpleNamespace(
+            Scope=types.SimpleNamespace(DEFAULT=0), ScopeLayer=lambda *a: None),
+        "conclave_workbench.pages.settings.user_layer": types.SimpleNamespace(
+            default_user_settings_path=lambda: settings, load_user_layer=lambda p: None,
+            # like the real one: rewrites the file in place
+            save_user_value=lambda p, k, v: (store.__setitem__(k, v), Path(p).write_text(f"{k}={v}"))),
+        "conclave_workbench.seal": types.ModuleType("seal"),
+        "conclave_workbench.seal.wiring": types.SimpleNamespace(
+            harness_python_reader=lambda schema, layers: (lambda: store.get("harness.python") or None),
+            harness_reader_envs_reader=lambda schema, layers: (lambda: store.get("harness.reader_envs") or None)),
+    }
+    for k, v in mods.items():
+        monkeypatch.setitem(sys.modules, k, v)
+    spec = importlib.util.spec_from_file_location("wbh_keep", NESTEGG / "workbench_harness.py")
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    return w
+
+
+def test_workbench_harness_keeps_a_copy_of_the_settings_file_before_every_save(tmp_path: Path, monkeypatch, capsys) -> None:
+    """HARD STOP 4: the Workbench's own save rewrites user_settings.json in place, so a copy is kept first (create-only)."""
+    import subprocess
+    store: dict = {}
+    settings = tmp_path / "user_settings.json"
+    w = _wbh_with_fake_workbench(tmp_path, monkeypatch, store, settings)
+    rec = tmp_path / "reader_envs.json"
+    rec.write_text("{}")
+    ok = lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"presets": {}}\n', "")
+    monkeypatch.setattr(w.subprocess, "run", ok)
+    # no settings file yet: nothing to keep, and the save still happens
+    assert w.reader_envs(str(rec), "py") == 0
+    assert not list(tmp_path.glob("user_settings.json.kept-*"))
+    # a file with the person's earlier values: the first save keeps it as it was, byte for byte
+    store.clear()
+    settings.write_text('{"theme": "dark"}')
+    assert w.reader_envs(str(rec), "py") == 0
+    kept = sorted(tmp_path.glob("user_settings.json.kept-*"))
+    assert len(kept) == 1 and kept[0].read_text() == '{"theme": "dark"}'
+    assert "WORKBENCH-KEPT:" in capsys.readouterr().out
+    # a second save makes a second, different kept copy; the first is never overwritten
+    store.clear()
+    settings.write_text('{"theme": "light"}')
+    assert w.reader_envs(str(rec), "py") == 0
+    kept2 = sorted(tmp_path.glob("user_settings.json.kept-*"))
+    assert len(kept2) == 2 and kept[0].read_text() == '{"theme": "dark"}'
+    assert sorted(p.read_text() for p in kept2) == ['{"theme": "dark"}', '{"theme": "light"}']
+    # failure path: the put-back-off save also keeps a copy first
+    store.clear()
+    settings.write_text('{"x": 1}')
+    monkeypatch.setattr(w.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 2, "", "boom\n"))
+    assert w.reader_envs(str(rec), "py") == 1
+    assert len(list(tmp_path.glob("user_settings.json.kept-*"))) >= 4
+    # the harness.python path
+    store.clear()
+    settings.write_text('{"y": 2}')
+    before = len(list(tmp_path.glob("user_settings.json.kept-*")))
+    monkeypatch.setattr(w.subprocess, "run", ok)
+    assert w.main(str(tmp_path / "hpy")) == 0
+    assert len(list(tmp_path.glob("user_settings.json.kept-*"))) == before + 1
+
+
+def test_keep_copy_never_overwrites_an_existing_kept_copy(tmp_path: Path, monkeypatch) -> None:
+    store: dict = {}
+    settings = tmp_path / "s.json"
+    w = _wbh_with_fake_workbench(tmp_path, monkeypatch, store, settings)
+    assert w.keep_copy(settings) is None  # no file, nothing kept
+    settings.write_text("NEW")
+    monkeypatch.setattr(w.time, "strftime", lambda *a: "T")  # force every name to collide
+    (tmp_path / "s.json.kept-T").write_text("OLD")
+    got = Path(w.keep_copy(settings))
+    assert got.name == "s.json.kept-T-1" and got.read_text() == "NEW"
+    assert (tmp_path / "s.json.kept-T").read_text() == "OLD"  # the earlier kept copy is untouched
 
 
 def test_engine_file_is_read_and_must_equal_the_saved_list(tmp_path, monkeypatch, capsys) -> None:
