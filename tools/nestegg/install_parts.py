@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -110,6 +111,20 @@ def base_python(ver: str) -> list[str] | None:
         if r.returncode == 0 and r.stdout.strip() == str(tuple(int(x) for x in ver.split("."))):
             return c
     return None
+
+
+def pytest_cmd(py, noqt: list[str]) -> list:
+    """A part's own tests. -v so the log names the test that was running if the process dies (IN-11 v6c: the Workbench
+    run ended at 23% with no name); -p adastra_nohello so no test can open Windows Hello (guards/adastra_nohello.py)."""
+    return [py, "-m", "pytest", "-v", "-p", "no:cacheprovider", "-p", "adastra_nohello", *noqt, "tests"]
+
+
+def pytest_env() -> dict[str, str]:
+    """This process's environment plus the guard folder on PYTHONPATH (only for that child; nothing is set for the user)."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(HERE / "guards"), env.get("PYTHONPATH", "")) if p)
+    env["PYTHONFAULTHANDLER"] = "1"  # a hard crash prints the Python stack into the log
+    return env
 
 
 def run(cmd: list[str], log: Path, cwd: Path | None = None, env: dict | None = None) -> int:
@@ -358,7 +373,7 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
     noqt = [] if {"pyside6", "pyqt5", "pyqt6"} & set(own) else ["-p", "no:pytest-qt"]  # pytest-qt aborts without a Qt binding
     rc = 0
     for d in dirs:  # from the project folder, as its own CI runs them (its pytest settings and import paths apply)
-        rc = rc or run([py, "-m", "pytest", "-q", "-p", "no:cacheprovider", *noqt, "tests"], log, cwd=d.parent)
+        rc = rc or run(pytest_cmd(py, noqt), log, cwd=d.parent, env=pytest_env())
     where = "its locked test environment" if part.get("test_env") else "this exact set"
     if part.get("test_env") and (envs / f"{name}-test" / TEST_ENV_MARK).is_file():
         shutil.rmtree(envs / f"{name}-test", ignore_errors=True)  # used only for the proof; never left installed (Decision 50 A)
@@ -1836,7 +1851,26 @@ def scratch_env(root: Path, environ: dict | None = None, make: bool = True) -> d
             done[k] = str(v)
             if make:
                 v.mkdir(parents=True, exist_ok=True)
+    # exFAT/FAT cannot make symlinks. huggingface_hub probes for that on first use and falls back to plain copies, but
+    # the first model download raced that probe on E: and died with [WinError 1] (IN-11 v6c, FormFieldLens). Say it up
+    # front: the cache then holds plain files in snapshots/, which the readers load the same way. Process-only.
+    if _volume_without_symlinks(root):
+        for k, val in (("HF_HUB_DISABLE_SYMLINKS", "1"), ("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")):
+            if not env.get(k):
+                env[k] = val
+                done[k] = val
     return done
+
+
+def _volume_without_symlinks(root: Path) -> bool:
+    """True on a Windows volume that is not NTFS (the same test fetch_code uses for git's 'dubious ownership')."""
+    try:
+        import fetch_code
+    except ImportError:
+        spec = importlib.util.spec_from_file_location("fetch_code", HERE / "fetch_code.py")
+        fetch_code = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fetch_code)
+    return fetch_code.needs_safe_directory(root)
 
 
 def main(argv: list[str] | None = None) -> int:

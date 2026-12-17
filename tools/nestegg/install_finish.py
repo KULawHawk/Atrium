@@ -115,13 +115,37 @@ _PS_LNK = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:ADAST
 _PS_READ = "(New-Object -ComObject WScript.Shell).CreateShortcut($env:ADASTRA_LNK).TargetPath"
 
 
+PINNED_PWSH_SHA256 = "d654a4b483453f5dde56c8529100387e3996023dce1c4b414156fdc0cc44b734"   # pwsh.exe itself (not the zip), RULEBOOK v1.339
+PINNED_PWSH = r"C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe"   # RULEBOOK PC-17 pin
+
+
+def pwsh_problem(exe: str, on_windows: bool | None = None) -> str:
+    """'' when the file at `exe` is the pinned pwsh 7.6.11 (sha256 of pwsh.exe), else why not. A value ADASTRA_PWSH holds is
+    checked like the pinned path (R3b, 12/17): a caller's override must be this exact file. Checked on Windows only."""
+    if not (WIN if on_windows is None else on_windows):
+        return ""
+    try:
+        h = hashlib.sha256()
+        with open(exe, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        got = h.hexdigest()
+    except OSError as exc:
+        return f"PowerShell 7 could not be read at {exe} ({exc})"
+    return "" if got == PINNED_PWSH_SHA256 else f"the file at {exe} is not the pinned pwsh 7.6.11 (sha256 {got})"
+
+
 class WindowsShell:
     """Start-menu and Desktop folders, and .lnk files, through the Windows shell. Values go in as environment
     variables only, so no path can change what the PowerShell text does."""
 
     def _ps(self, script: str, env: dict | None = None) -> subprocess.CompletedProcess:
-        # the IN-11 launcher sets ADASTRA_PWSH to the pinned pwsh 7 (every 340 kit runs PowerShell 7 only); outside it the stock one
-        return subprocess.run([os.environ.get("ADASTRA_PWSH") or "powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        # every kit runs PowerShell 7 only (PC-17): the one ADASTRA_PWSH names (the launcher and the .cmd files set it), else the pin
+        exe = os.environ.get("ADASTRA_PWSH") or PINNED_PWSH
+        why = pwsh_problem(exe)
+        if why:
+            return subprocess.CompletedProcess([exe], 1, stdout="", stderr=why)
+        return subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", script],
                               capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=120)
 
     def folders(self) -> tuple[Path, Path]:

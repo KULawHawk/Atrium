@@ -284,7 +284,7 @@ def test_no_script_walks_a_drive_by_recursing_on_a_wildcard_path() -> None:
 # ---- PowerShell 7 only (RULEBOOK PC-17): the guard at the top of the three scripts a person starts -------------------
 GUARDED = ("Check-AdAstra.ps1", "Install-Prereqs.ps1", "Install-AdAstra.ps1")
 PWSH7 = r"C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe"
-PWSH7_SHA256 = "6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a"
+PWSH7_SHA256 = "d654a4b483453f5dde56c8529100387e3996023dce1c4b414156fdc0cc44b734"
 
 
 def _guard_block(name: str) -> str:
