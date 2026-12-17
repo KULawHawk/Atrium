@@ -279,3 +279,84 @@ def test_no_script_walks_a_drive_by_recursing_on_a_wildcard_path() -> None:
         text = "\n".join(_code_lines(ps))
         body = text.split("function Find-FirstFile", 1)[1].split("\n}", 1)[0]
         assert "Get-Item -Path $r" in body and "-LiteralPath $d.FullName -Recurse -Depth" in body
+
+
+# ---- PowerShell 7 only (RULEBOOK PC-17): the guard at the top of the three scripts a person starts -------------------
+GUARDED = ("Check-AdAstra.ps1", "Install-Prereqs.ps1", "Install-AdAstra.ps1")
+PWSH7 = r"C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe"
+PWSH7_SHA256 = "6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a"
+
+
+def _guard_block(name: str) -> str:
+    text = (NESTEGG / name).read_text(encoding="utf-8")
+    start = text.index("# ---- PowerShell 7 only (PC-17)")
+    end = text.index("    exit $LASTEXITCODE\n}\n", start) + len("    exit $LASTEXITCODE\n}\n")
+    return text[start:end]
+
+
+def test_each_script_a_person_starts_holds_the_pinned_pwsh7_guard_in_its_first_60_lines() -> None:
+    for name in GUARDED:
+        lines = (NESTEGG / name).read_text(encoding="utf-8").splitlines()
+        head = "\n".join(lines[:60])
+        assert "$PSVersionTable.PSVersion.Major -lt 7" in head, name
+        assert PWSH7 in head and PWSH7_SHA256 in head, name
+        assert "Test-Path -LiteralPath $Pwsh7" in head and "Get-FileHash -LiteralPath $Pwsh7" in head, name
+        assert "ADASTRA_PWSH_RELAUNCHED" in head, name           # one relaunch, never a loop
+        assert not re.search(r"(?im)^\s*#Requires\s+-Version", head), name   # that would stop a 5.x start instead of relaunching it
+
+
+def test_no_nestegg_powershell_script_has_an_empty_catch_block() -> None:
+    for ps in sorted(NESTEGG.glob("*.ps1")):
+        bad = [i for i, ln in enumerate(ps.read_text(encoding="utf-8").splitlines(), 1) if re.search(r"catch\s*\{\s*\}", ln)]
+        assert not bad, f"{ps.name}: empty catch at lines {bad}"
+
+
+def _pwsh() -> str | None:
+    import os
+    import shutil
+    return os.environ.get("NESTEGG_TEST_PWSH") or shutil.which("pwsh")
+
+
+def _run_guard(tmp_path: Path, name: str, fake_major: int, pinned: Path, sha: str, relaunched: bool) -> tuple[int, str]:
+    """Run the real guard block under pwsh with a fake version, a stand-in 'pinned pwsh' and a given sha256."""
+    import os
+    import subprocess
+    block = _guard_block(name).replace("$PSVersionTable.PSVersion.Major -lt 7", f"{fake_major} -lt 7")
+    block = block.replace(PWSH7, str(pinned)).replace(PWSH7_SHA256, sha)
+    script = tmp_path / "guard_under_test.ps1"
+    script.write_text("param([string]$InstallRoot = 'x', [switch]$DryRun, [int]$MinFreeGB = 20)\n" + block + "Write-Host 'GUARD: PASSED THROUGH'\n", encoding="utf-8")
+    env = dict(os.environ)
+    env.pop("ADASTRA_PWSH_RELAUNCHED", None)
+    if relaunched:
+        env["ADASTRA_PWSH_RELAUNCHED"] = "1"
+    r = subprocess.run([_pwsh(), "-NoProfile", "-File", str(script), "-InstallRoot", "D:/y", "-DryRun"], capture_output=True, text=True, env=env, timeout=120)
+    return r.returncode, r.stdout + r.stderr
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.skipif(_pwsh() is None, reason="needs a pwsh to run the guard block")
+@pytest.mark.parametrize("name", GUARDED)
+def test_the_pwsh7_guard_relaunches_once_and_stops_in_every_other_case(tmp_path: Path, name: str) -> None:
+    import hashlib
+    stub = tmp_path / "pinned.sh"
+    stub.write_text("#!/bin/sh\necho \"STUB-PWSH $@\"\n", encoding="utf-8")
+    stub.chmod(0o755)
+    good = hashlib.sha256(stub.read_bytes()).hexdigest()
+    # pwsh 7 itself: straight through, nothing relaunched
+    rc, out = _run_guard(tmp_path, name, 7, tmp_path / "absent", good, False)
+    assert rc == 0 and "GUARD: PASSED THROUGH" in out and "STUB-PWSH" not in out
+    # 5.x, pinned pwsh missing: stops and names the path
+    rc, out = _run_guard(tmp_path, name, 5, tmp_path / "absent", good, False)
+    assert rc == 1 and "was not found at" in out and "GUARD: PASSED THROUGH" not in out
+    # 5.x, a file that is not the pinned pwsh (sha256 differs): stops, runs nothing
+    rc, out = _run_guard(tmp_path, name, 5, stub, "0" * 64, False)
+    assert rc == 1 and "sha256 differs" in out and "STUB-PWSH" not in out
+    # 5.x, already relaunched once: stops (no loop)
+    rc, out = _run_guard(tmp_path, name, 5, stub, good, True)
+    assert rc == 1 and "still PowerShell" in out and "STUB-PWSH" not in out
+    # 5.x, pinned pwsh present and verified: relaunches once with the bound parameters, its exit code is ours
+    rc, out = _run_guard(tmp_path, name, 5, stub, good, False)
+    assert rc == 0 and "STUB-PWSH -NoProfile -ExecutionPolicy Bypass -File" in out and "-InstallRoot D:/y" in out and "-DryRun" in out
+    assert "GUARD: PASSED THROUGH" not in out
