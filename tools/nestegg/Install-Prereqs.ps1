@@ -31,7 +31,7 @@ param(
 
 # ---- PowerShell 7 only (PC-17): a 5.x start relaunches once in the pinned pwsh 7.6.11 after its sha256 matches, or stops and says why ----
 $Pwsh7 = 'C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe'   # pinned by the PC lane; bare 'pwsh' on 340 is the 7.6.10 MSI, so never used
-$Pwsh7Sha256 = '6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a'
+$Pwsh7Sha256 = 'd654a4b483453f5dde56c8529100387e3996023dce1c4b414156fdc0cc44b734'
 if ($PSVersionTable.PSVersion.Major -lt 7) {
     if (-not (Test-Path -LiteralPath $Pwsh7 -PathType Leaf)) {
         Write-Host "PowerShell 7 was not found at $Pwsh7. This script runs only under that pwsh 7.6.11; nothing was done."
