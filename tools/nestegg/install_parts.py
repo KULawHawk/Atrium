@@ -119,20 +119,43 @@ def pytest_cmd(py, noqt: list[str]) -> list:
     return [py, "-m", "pytest", "-v", "-p", "no:cacheprovider", "-p", "adastra_nohello", *noqt, "tests"]
 
 
-def pytest_env() -> dict[str, str]:
-    """This process's environment plus the guard folder on PYTHONPATH (only for that child; nothing is set for the user)."""
+def pytest_env(root: Path | None = None) -> dict[str, str]:
+    """This process's environment plus the guard folder on PYTHONPATH (only for that child; nothing is set for the user).
+    On an install volume that cannot make symlinks (exFAT) the test run's temp folder moves to the system temp folder,
+    so a test that makes a symlink meets the real answer of a volume that can (IN-11 v6f: apexbridge's marker test died
+    with WinError 1 on E:); where the system volume refuses too, that test fails honestly with the system's own error."""
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(HERE / "guards"), env.get("PYTHONPATH", "")) if p)
     env["PYTHONFAULTHANDLER"] = "1"  # a hard crash prints the Python stack into the log
+    if root is not None and WIN and _volume_without_symlinks(root):
+        sysroot = env.get("LOCALAPPDATA")
+        if sysroot:
+            tmp = Path(sysroot) / "Temp" / "adastra-in11-pytest"
+            tmp.mkdir(parents=True, exist_ok=True)
+            for k in ("TEMP", "TMP", "TMPDIR"):
+                env[k] = str(tmp)
     return env
 
 
-def run(cmd: list[str], log: Path, cwd: Path | None = None, env: dict | None = None) -> int:
+# Windows process-creation flags (winbase.h). A part's tests get their OWN hidden console and process group so a Ctrl+Break
+# or Ctrl+C a test sends (the Workbench's own tests stop real child processes that way, via GenerateConsoleCtrlEvent)
+# cannot reach this installer's console: IN-11 v6c and v6f both ended there with exit -1073741510 (0xC000013A) and both
+# PowerShell windows dropped into the [DBG] prompt.
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
+ISOLATED_CONSOLE = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+
+
+def run(cmd: list[str], log: Path, cwd: Path | None = None, env: dict | None = None, isolate: bool = False) -> int:
+    """Run a command with its output appended to ``log``. ``isolate`` (Windows only): its own hidden console and process
+    group, so console control events it sends cannot reach this process's console (see ISOLATED_CONSOLE)."""
+    flags = ISOLATED_CONSOLE if isolate and WIN else 0
     with log.open("a", encoding="utf-8") as fh:
-        fh.write("\n$ " + " ".join(map(str, cmd)) + "\n")
+        fh.write("\n$ " + " ".join(map(str, cmd)) + ("   [own console]" if flags else "") + "\n")
         fh.flush()
         try:
-            return subprocess.run(list(map(str, cmd)), stdout=fh, stderr=subprocess.STDOUT, cwd=cwd, env=env).returncode
+            return subprocess.run(list(map(str, cmd)), stdout=fh, stderr=subprocess.STDOUT, cwd=cwd, env=env,
+                                  **({"creationflags": flags} if flags else {})).returncode
         except OSError as exc:  # a missing program is a named FAIL upstream, never a crash
             fh.write(f"could not start: {exc}\n")
             return 127
@@ -373,7 +396,7 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
     noqt = [] if {"pyside6", "pyqt5", "pyqt6"} & set(own) else ["-p", "no:pytest-qt"]  # pytest-qt aborts without a Qt binding
     rc = 0
     for d in dirs:  # from the project folder, as its own CI runs them (its pytest settings and import paths apply)
-        rc = rc or run(pytest_cmd(py, noqt), log, cwd=d.parent, env=pytest_env())
+        rc = rc or run(pytest_cmd(py, noqt), log, cwd=d.parent, env=pytest_env(envs.parent), isolate=True)
     where = "its locked test environment" if part.get("test_env") else "this exact set"
     if part.get("test_env") and (envs / f"{name}-test" / TEST_ENV_MARK).is_file():
         shutil.rmtree(envs / f"{name}-test", ignore_errors=True)  # used only for the proof; never left installed (Decision 50 A)

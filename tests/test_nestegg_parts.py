@@ -321,7 +321,7 @@ def test_test_env_part_runs_its_tests_in_a_separate_locked_env_then_deletes_it(t
     repo = tmp_path / "repo"
     (repo / "spoke" / "tests").mkdir(parents=True)
     calls = []
-    def fake_run(cmd, log, cwd=None, env=None):
+    def fake_run(cmd, log, cwd=None, env=None, isolate=False):
         calls.append([str(c) for c in cmd])
         if cmd[1:3] == ["-m", "venv"]:
             m.env_python(Path(cmd[3])).parent.mkdir(parents=True, exist_ok=True)
@@ -2652,3 +2652,41 @@ def test_a_test_that_swallows_the_hello_refusal_still_fails(tmp_path) -> None:
     r = subprocess.run([sys.executable, "-m", "pytest", "-p", "adastra_nohello", "-p", "no:cacheprovider", "-q", "test_x.py"],
                        cwd=tmp_path, env=env, capture_output=True, text=True)
     assert "1 failed, 1 passed" in r.stdout and "swallowed the refusal" in r.stdout, r.stdout
+
+
+# ---------------------------------------------------------------- IN-11 v6f failure (12/17): console control events, exFAT symlink temp
+def test_a_parts_tests_get_their_own_console_so_a_ctrl_break_cannot_reach_the_installer(monkeypatch, tmp_path) -> None:
+    m = _mod()
+    seen = []
+
+    def fake_subprocess_run(cmd, **kw):
+        seen.append(kw)
+        return __import__("types").SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(m.subprocess, "run", fake_subprocess_run)
+    log = tmp_path / "l.txt"
+    monkeypatch.setattr(m, "WIN", True)
+    assert m.run(["x"], log, isolate=True) == 0
+    assert seen[-1]["creationflags"] == 0x08000000 | 0x00000200      # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    assert "[own console]" in log.read_text(encoding="utf-8")
+    m.run(["x"], log)
+    assert "creationflags" not in seen[-1]                           # every other command is unchanged
+    monkeypatch.setattr(m, "WIN", False)
+    m.run(["x"], log, isolate=True)
+    assert "creationflags" not in seen[-1]                           # the flags exist only on Windows
+    src = (NESTEGG / "install_parts.py").read_text(encoding="utf-8")
+    assert "env=pytest_env(envs.parent), isolate=True)" in src       # the one place a part's tests run
+
+
+def test_the_test_run_temp_moves_off_a_volume_that_cannot_make_symlinks(monkeypatch, tmp_path) -> None:
+    m = _mod()
+    local = tmp_path / "AppData" / "Local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setattr(m, "WIN", True)
+    monkeypatch.setattr(m, "_volume_without_symlinks", lambda root: True)
+    env = m.pytest_env(tmp_path / "root")
+    want = str(local / "Temp" / "adastra-in11-pytest")
+    assert env["TEMP"] == env["TMP"] == env["TMPDIR"] == want and Path(want).is_dir()
+    monkeypatch.setattr(m, "_volume_without_symlinks", lambda root: False)
+    assert m.pytest_env(tmp_path / "root").get("TEMP") != want       # a volume with symlinks keeps its own temp
+    assert "adastra-in11-pytest" not in m.pytest_env().get("TEMP", "")
