@@ -66,6 +66,7 @@ def world(tmp_path: Path, monkeypatch):
 
 def test_shipped_pins_are_valid_and_a_draft() -> None:
     m = _mod()
+    assert m.PINS == NESTEGG / "release_pins.json"   # the shipped file beside the module, not a hand-made copy
     pins, probs = m.load_pins(m.PINS)
     assert probs == [] and pins is not None
     assert set(pins["repos"]) == set(m.REPO_DIRS)

@@ -1,6 +1,6 @@
 """Static guards for the one-command install (Install-AdAstra.ps1, its .cmd, and the Doctor .cmd).
 
-PowerShell does not run on CI's Linux runner, so the script text is held to what its header promises: phases in
+The scripts do not run on CI's Linux runner, so the script text is held to what its header promises: phases in
 order, a FAIL stops the next phase, a HOLD carries on and is reported, the person's own answers are never assumed,
 nothing deleted, no Windows setting changed, no key read. The real Windows run is a press-Enter item on the PC.
 """

@@ -1,6 +1,6 @@
 """Static guards for tools/nestegg (Nestegg phase 0 is READ-ONLY by promise).
 
-PowerShell does not run in CI, so these tests read the script text and hold it to
+The scripts do not run in CI, so these tests read the script text and hold it to
 what its header promises: it installs nothing, changes no Windows setting, deletes
 nothing, reads no secret, and always ends on one PASS/GAPS line.
 """
