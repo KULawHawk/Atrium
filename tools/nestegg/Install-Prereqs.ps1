@@ -29,6 +29,33 @@ param(
     [switch]$AssumeYes
 )
 
+# ---- PowerShell 7 only (PC-17): a 5.x start relaunches once in the pinned pwsh 7.6.11 after its sha256 matches, or stops and says why ----
+$Pwsh7 = 'C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe'   # pinned by the PC lane; bare 'pwsh' on 340 is the 7.6.10 MSI, so never used
+$Pwsh7Sha256 = '6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a'
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    if (-not (Test-Path -LiteralPath $Pwsh7 -PathType Leaf)) {
+        Write-Host "PowerShell 7 was not found at $Pwsh7. This script runs only under that pwsh 7.6.11; nothing was done."
+        exit 1
+    }
+    if ((Get-FileHash -LiteralPath $Pwsh7 -Algorithm SHA256).Hash -ine $Pwsh7Sha256) {
+        Write-Host "The file at $Pwsh7 is not the pinned pwsh 7.6.11 (its sha256 differs); nothing was done."
+        exit 1
+    }
+    if ($env:ADASTRA_PWSH_RELAUNCHED -eq '1') {
+        Write-Host "Relaunched once in $Pwsh7 and this is still PowerShell $($PSVersionTable.PSVersion); nothing was done."
+        exit 1
+    }
+    $fwd = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    foreach ($k in $PSBoundParameters.Keys) {
+        $v = $PSBoundParameters[$k]
+        if ($v -is [switch]) { if ($v.IsPresent) { $fwd += "-$k" } } else { $fwd += @("-$k", [string]$v) }
+    }
+    Write-Host "PowerShell $($PSVersionTable.PSVersion) is not pwsh 7; relaunching once in $Pwsh7"
+    $env:ADASTRA_PWSH_RELAUNCHED = '1'
+    & $Pwsh7 @fwd
+    exit $LASTEXITCODE
+}
+
 $ErrorActionPreference = 'Continue'
 $script:fails = 0
 $script:found = [ordered]@{}
@@ -45,7 +72,7 @@ if (-not $DryRun) {
 
 function Say([string]$Text) {
     Write-Host $Text
-    if ($script:log) { try { Add-Content -LiteralPath $script:log -Value $Text -Encoding UTF8 } catch { } }
+    if ($script:log) { try { Add-Content -LiteralPath $script:log -Value $Text -Encoding UTF8 } catch { Write-Host "(this line was not written to the log: $($_.Exception.Message))" } }
 }
 
 function Row([string]$Status, [string]$What, [string]$Detail) {
@@ -65,7 +92,7 @@ function Try-Cmd([string]$Exe, [string[]]$CmdArgs) {
     try {
         $o = & $Exe @CmdArgs 2>$null
         if ($LASTEXITCODE -eq 0 -and $o) { return (($o | Select-Object -First 1) -as [string]).Trim() }
-    } catch { }
+    } catch { Write-Verbose "version probe of $Exe failed: $($_.Exception.Message)" }
     return $null
 }
 

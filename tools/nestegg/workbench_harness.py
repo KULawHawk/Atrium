@@ -30,8 +30,34 @@ environments record" in Settings > Harness (empty is off).
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import time
+
+
+def keep_copy(path) -> str | None:
+    """Before any save, keep a copy of the settings file as it is now (HARD STOP 4: never write over a file).
+
+    Create-only: ``<name>.kept-<UTC time>`` (then ``-1``, ``-2`` ... if that name is taken); an existing kept copy is
+    never opened for writing. Returns the kept path, or None when there is no file yet (nothing to keep). Prints one
+    ``WORKBENCH-KEPT:`` line so the log shows where the earlier settings went.
+    """
+    path = os.fspath(path)
+    if not os.path.isfile(path):
+        return None
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    for n in range(1000):
+        dest = f"{path}.kept-{stamp}" + (f"-{n}" if n else "")
+        try:
+            with open(path, "rb") as src, open(dest, "xb") as out:  # "x": fails if dest exists, never overwrites
+                shutil.copyfileobj(src, out)
+        except FileExistsError:
+            continue
+        shutil.copystat(path, dest)
+        print(f"WORKBENCH-KEPT: {dest}")
+        return dest
+    raise OSError(f"could not find a free kept-copy name next to {path}")
 
 
 def main(harness_py: str) -> int:
@@ -50,6 +76,7 @@ def main(harness_py: str) -> int:
     current = harness_python_reader(schema, layers)()
     target = os.path.abspath(harness_py)
     if current is None:
+        keep_copy(path)
         save_user_value(path, HARNESS_PYTHON_KEY, target)
     elif os.path.normcase(os.path.abspath(current)) != os.path.normcase(target):
         print(f"WORKBENCH-HARNESS: FAIL harness.python is already set to {current}, not the installed harness "
@@ -92,6 +119,7 @@ def reader_envs(record: str, harness_py: str) -> int:
     current = harness_reader_envs_reader(schema, layers)()
     wrote = current is None
     if wrote:
+        keep_copy(path)
         save_user_value(path, HARNESS_READER_ENVS_KEY, target)
     elif os.path.normcase(os.path.abspath(current)) != os.path.normcase(target):
         print(f"WORKBENCH-READER-ENVS: FAIL harness.reader_envs is already set to {current}, not {target}; "
@@ -110,6 +138,7 @@ def reader_envs(record: str, harness_py: str) -> int:
     if not ok:
         tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
         if wrote:  # this run turned it on: put it back off, so a failure never leaves it on
+            keep_copy(path)
             save_user_value(path, HARNESS_READER_ENVS_KEY, "")
         print(f"WORKBENCH-READER-ENVS: FAIL the preset probe with --reader-envs {seen} exited {r.returncode}: "
               f"{tail[0][:200]}; " + ("harness.reader_envs put back off" if wrote else
