@@ -156,6 +156,13 @@ def test_release_build_lists_every_locked_package_and_pinned_model() -> None:
     m = _build()
     pk = m.package_items()
     assert len(pk) > 100 and all(len(i["sha256"]) == 64 for i in pk)
+    # the Windows-only extras in parts.json (pywin32, pyreadline3, pywin32-ctypes) are in the release set with their own sha256
+    by_name = {i["name"]: i["sha256"] for i in pk}
+    for fn, h in (("pywin32-312-cp313-cp313-win_amd64.whl", "c53e878d15a1c44788082bfe712a905433473aa38f86375b7cf8b45e3acbaaf9"),
+                  ("pyreadline3-3.5.6-py3-none-any.whl", "8449b734232e42a5dcd74048e39b60db2839a4c38cf3ae2bf7707d58b5389c0d"),
+                  ("pywin32_ctypes-0.2.3-py3-none-any.whl", "8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8")):
+        assert by_name.get(fn) == h
+    assert not any(i["name"].startswith("colorama") and i["sha256"] == "" for i in pk)
     md = m.model_items()  # at least the HtrLens TrOCR files (hash-pinned) and Kraken
     assert any("trocr-base-handwritten" in i["name"] for i in md)
     assert all(i["url"].startswith("https://") for i in md)
