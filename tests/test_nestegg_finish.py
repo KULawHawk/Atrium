@@ -395,3 +395,16 @@ def test_windows_shell_uses_the_pinned_pwsh_when_the_launcher_sets_it(monkeypatc
     monkeypatch.setenv("ADASTRA_PWSH", "")
     m.WindowsShell()._ps("1")
     assert seen[-1][0] == m.PINNED_PWSH         # an empty value is no value
+
+
+def test_a_pwsh_override_must_be_the_pinned_file(tmp_path) -> None:
+    """R3b (12/17): ADASTRA_PWSH set by a caller was used without a hash check."""
+    m = _mod()
+    exe = tmp_path / "pwsh.exe"
+    exe.write_bytes(b"not powershell")
+    assert "not the pinned" in m.pwsh_problem(str(exe), on_windows=True)
+    assert "could not be read" in m.pwsh_problem(str(tmp_path / "none.exe"), on_windows=True)
+    assert m.pwsh_problem(str(exe), on_windows=False) == ""             # Linux/macOS: no pwsh pin
+    import hashlib
+    m.PINNED_PWSH_SHA256 = hashlib.sha256(b"not powershell").hexdigest()
+    assert m.pwsh_problem(str(exe), on_windows=True) == ""

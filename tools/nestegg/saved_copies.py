@@ -458,7 +458,7 @@ def _fetch_any(sha: str, size: int | None, name: str, dest: Path, cfg: dict, ins
             dest.parent.mkdir(parents=True, exist_ok=True)
             tmp = _unique(dest, "download")
             try:
-                urllib.request.urlretrieve(origin_url, tmp)
+                _download(origin_url, tmp)
                 got = sha256_file(tmp)
                 why = None if got == sha and size in (None, tmp.stat().st_size) else f"{CHANGED}original site sent sha256 {got}"
                 if why is None:
@@ -702,3 +702,15 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+USER_AGENT = "AdAstra-nestegg/1 (saved copies; +https://github.com/KULawHawk/Atrium)"
+
+
+def _download(url: str, to: Path) -> None:
+    """Fetch one original address into `to` (a name that does not exist yet) with a named User-Agent: some hosts refuse
+    the Python default (kit-preflight L06). No other header is sent, so no key can ride a redirect."""
+    opener = urllib.request.build_opener()
+    opener.addheaders = [("User-Agent", USER_AGENT)]
+    urllib.request.install_opener(opener)
+    urllib.request.urlretrieve(url, to)
