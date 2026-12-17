@@ -2591,8 +2591,15 @@ def test_no_hello_guard_refuses_both_windows_hello_doors(monkeypatch) -> None:
     g.install()
     assert hello._WinNCrypt is not object and fido.WindowsClient is not object
     for door in (hello._WinNCrypt, fido.WindowsClient):
-        with pytest.raises(Exception, match="Windows Hello is switched off"):
+        with pytest.raises(g.HelloRefused, match="Windows Hello is switched off"):
             door()
+        try:
+            door()
+        except Exception:                 # a handler like obsidian's own RecoveryError one must NOT catch the refusal
+            pytest.fail("the refusal was swallowed by except Exception")
+        except BaseException:
+            pass
+    assert len(g.REFUSALS) == 4
 
 
 def test_no_hello_guard_is_harmless_where_the_libraries_are_absent() -> None:
@@ -2629,3 +2636,19 @@ def test_apexbridge_and_launcher_lists_carry_what_pip_check_wants() -> None:
         la = (LOCKS / sub / "launcher_py3.13.txt").read_text(encoding="utf-8")
         assert any(x.startswith("packaging==") for x in ap.splitlines()), sub
         assert any(x.startswith("tzdata==") for x in la.splitlines()), sub
+
+
+def test_a_test_that_swallows_the_hello_refusal_still_fails(tmp_path) -> None:
+    """R3b concern on #136: even a bare except in the code under test cannot turn a Hello reach into a pass."""
+    import subprocess
+    import sys
+    (tmp_path / "obsidian").mkdir()
+    (tmp_path / "obsidian" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "obsidian" / "hello.py").write_text("class _WinNCrypt:\n    pass\n", encoding="utf-8")
+    (tmp_path / "test_x.py").write_text(
+        "import obsidian.hello as h\n\ndef test_swallowed():\n    try:\n        h._WinNCrypt()\n    except BaseException:\n        pass\n\n"
+        "def test_clean():\n    assert True\n", encoding="utf-8")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(NESTEGG / "guards"), str(tmp_path)]))
+    r = subprocess.run([sys.executable, "-m", "pytest", "-p", "adastra_nohello", "-p", "no:cacheprovider", "-q", "test_x.py"],
+                       cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert "1 failed, 1 passed" in r.stdout and "swallowed the refusal" in r.stdout, r.stdout

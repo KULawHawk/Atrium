@@ -23,13 +23,19 @@ MESSAGE = ("Windows Hello is switched off in the installer's test run (nestegg/g
 _state: dict[str, str] = {}
 
 
+REFUSALS: list[str] = []   # every time a test reached a Hello door; the run fails the test even if its code swallowed the error
+
+
+class HelloRefused(BaseException):
+    """Not an Exception: ``except Exception`` and obsidian's own RecoveryError handlers cannot swallow it. A bare
+    ``except:`` or ``except BaseException`` still could, so the refusal is also recorded in REFUSALS and the test is failed
+    after it runs (pytest_runtest_call below), whatever the code under test did with the error."""
+
+
 class _Refused:
     def __init__(self, *args, **kwargs) -> None:
-        try:
-            from obsidian.factors import RecoveryError
-        except ImportError:
-            RecoveryError = RuntimeError  # noqa: N806
-        raise RecoveryError(MESSAGE)
+        REFUSALS.append(MESSAGE)
+        raise HelloRefused(MESSAGE)
 
 
 def install() -> dict[str, str]:
@@ -59,3 +65,15 @@ def pytest_configure(config) -> None:
 
 def pytest_report_header(config) -> list[str]:
     return ["NOHELLO guard active: " + "; ".join(f"{k}: {v}" for k, v in install().items())]
+
+
+def pytest_runtest_call(item):
+    """After each test body: a refusal that happened during it fails the test, even if the error was swallowed."""
+    import pytest
+    before = len(REFUSALS)
+    outcome = yield
+    if len(REFUSALS) > before and outcome.excinfo is None:
+        pytest.fail(MESSAGE + " (the test reached the Windows Hello binding and its code swallowed the refusal)", pytrace=False)
+
+
+pytest_runtest_call = __import__("pytest").hookimpl(hookwrapper=True)(pytest_runtest_call)
