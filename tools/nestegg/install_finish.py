@@ -115,13 +115,16 @@ _PS_LNK = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:ADAST
 _PS_READ = "(New-Object -ComObject WScript.Shell).CreateShortcut($env:ADASTRA_LNK).TargetPath"
 
 
+PINNED_PWSH = r"C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe"   # RULEBOOK PC-17 pin
+
+
 class WindowsShell:
     """Start-menu and Desktop folders, and .lnk files, through the Windows shell. Values go in as environment
     variables only, so no path can change what the PowerShell text does."""
 
     def _ps(self, script: str, env: dict | None = None) -> subprocess.CompletedProcess:
-        # the IN-11 launcher sets ADASTRA_PWSH to the pinned pwsh 7 (every 340 kit runs PowerShell 7 only); outside it the stock one
-        return subprocess.run([os.environ.get("ADASTRA_PWSH") or "powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        # every kit runs PowerShell 7 only (PC-17): the one ADASTRA_PWSH names (the launcher and the .cmd files set it), else the pin
+        return subprocess.run([os.environ.get("ADASTRA_PWSH") or PINNED_PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
                               capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=120)
 
     def folders(self) -> tuple[Path, Path]:

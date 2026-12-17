@@ -391,7 +391,7 @@ def test_windows_shell_uses_the_pinned_pwsh_when_the_launcher_sets_it(monkeypatc
     assert seen[-1][0] == r"C:\tools\pwsh-7.6.11\pwsh.exe"
     monkeypatch.delenv("ADASTRA_PWSH")
     m.WindowsShell()._ps("1")
-    assert seen[-1][0] == "powershell"          # outside the launcher nothing changes
+    assert seen[-1][0] == m.PINNED_PWSH         # never the stock 5.1 (PC-17)
     monkeypatch.setenv("ADASTRA_PWSH", "")
     m.WindowsShell()._ps("1")
-    assert seen[-1][0] == "powershell"          # an empty value is no value
+    assert seen[-1][0] == m.PINNED_PWSH         # an empty value is no value
