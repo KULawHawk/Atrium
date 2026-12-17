@@ -48,6 +48,13 @@ def package_items() -> list[dict]:
             if ln.strip():
                 h, fn = ln.split()
                 items[h] = {"sha256": h, "name": fn, "bytes": None, "source": "pypi"}
+    # Windows-only wheels the installer adds on top of the measured lists (parts.json lock.windows_extras, each with its
+    # own sha256 and file name; an entry without them, such as colorama, is not saved). The accounting hash files stay as
+    # they are, so these have to be listed here or the saved release would not hold them.
+    for name, ex in json.loads((HERE / "parts.json").read_text(encoding="utf-8"))["lock"].get("windows_extras", {}).items():
+        if ex.get("file") and ex.get("sha256"):
+            for h in ex["sha256"]:
+                items[h] = {"sha256": h, "name": ex["file"], "bytes": None, "source": "pypi"}
     return list(items.values())
 
 
