@@ -244,7 +244,7 @@ def test_check_and_phase_one_look_for_poppler_in_the_same_places() -> None:
         assert "Get-Command pdftoppm" in text
         assert "Microsoft\\WinGet\\Packages\\oschwartz10612.Poppler*" in text
         assert "'C:\\poppler*'" in text and "(Join-Path $env:ProgramFiles 'poppler*')" in text
-        assert "-Recurse -Filter 'pdftoppm.exe'" in text
+        assert "'pdftoppm.exe'" in text and "Find-FirstFile" in text
     assert "unpacks a sha-checked copy" not in check  # phase 1 installs Poppler with winget, not an unzip
 
 
@@ -264,3 +264,18 @@ def test_doctor_reports_the_home_copy_file_by_file() -> None:
     code = (NESTEGG / "install_finish.py").read_text(encoding="utf-8")
     assert "doctor_home_copy(rep, lay)" in code.split("def doctor(rep", 1)[1]
     assert "sc.home_report(home" in code
+
+
+def test_no_script_walks_a_drive_by_recursing_on_a_wildcard_path() -> None:
+    """CI on the pwsh 7 move (12/16): Check-AdAstra hung 15+ minutes (5 minutes already on Windows PowerShell 5.1) in the
+    Poppler search, `Get-ChildItem -Path 'C:\\poppler*' -Recurse`. A wildcard path must be expanded first (Get-Item) and only
+    the folders found searched, with -LiteralPath and a depth limit. No .ps1 may recurse on a -Path again."""
+    import re
+
+    for ps in sorted(NESTEGG.glob("*.ps1")):
+        for ln in _code_lines(ps):
+            assert not re.search(r"Get-ChildItem\s+-Path\b.*-Recurse", ln), f"{ps.name}: {ln.strip()}"
+    for ps in (CHECK, PREREQS):
+        text = "\n".join(_code_lines(ps))
+        body = text.split("function Find-FirstFile", 1)[1].split("\n}", 1)[0]
+        assert "Get-Item -Path $r" in body and "-LiteralPath $d.FullName -Recurse -Depth" in body

@@ -106,6 +106,19 @@ function Find-Tesseract {
     if ($g) { return (Split-Path -Parent $g.Source) }
     return $null
 }
+function Find-FirstFile([string[]]$Roots, [string]$Name) {
+    # Expand each root's wildcard first (only folders that exist), then search inside each one, bounded. Never
+    # Get-ChildItem -Path <pattern> -Recurse: on a drive root that walks the whole drive (CI runner: 5 minutes in
+    # Windows PowerShell 5.1, over 15 in PowerShell 7, which is why this check hung on the pwsh 7 move).
+    foreach ($r in $Roots) {
+        foreach ($d in @(Get-Item -Path $r -ErrorAction SilentlyContinue)) {
+            if (-not $d.PSIsContainer) { continue }
+            $hit = Get-ChildItem -LiteralPath $d.FullName -Recurse -Depth 6 -Filter $Name -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($hit) { return $hit }
+        }
+    }
+    return $null
+}
 function Find-Poppler {
     foreach ($c in @($env:CONCLAVE_POPPLER_BIN, $env:CONCLAVE_POPPLER_DIR)) {
         if ($c -and (Test-Path -LiteralPath (Join-Path $c 'pdftoppm.exe'))) { return $c }
@@ -114,10 +127,8 @@ function Find-Poppler {
     if ($g) { return (Split-Path -Parent $g.Source) }
     $roots = @('C:\poppler*', (Join-Path $env:ProgramFiles 'poppler*'),
                (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\oschwartz10612.Poppler*'))
-    foreach ($r in $roots) {
-        $hit = Get-ChildItem -Path $r -Recurse -Filter 'pdftoppm.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($hit) { return $hit.DirectoryName }
-    }
+    $hit = Find-FirstFile $roots 'pdftoppm.exe'
+    if ($hit) { return $hit.DirectoryName }
     return $null
 }
 function Find-Mutool {
@@ -125,10 +136,8 @@ function Find-Mutool {
     if ($g) { return (Split-Path -Parent $g.Source) }
     $roots = @((Join-Path $env:ProgramFiles 'MuPDF*'), (Join-Path $env:ProgramFiles 'Artifex*'),
                (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\ArtifexSoftware.*'))
-    foreach ($r in $roots) {
-        $hit = Get-ChildItem -Path $r -Recurse -Filter 'mutool.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($hit) { return $hit.DirectoryName }
-    }
+    $hit = Find-FirstFile $roots 'mutool.exe'
+    if ($hit) { return $hit.DirectoryName }
     return $null
 }
 function Find-VC {
@@ -290,7 +299,7 @@ function Find-MutoolLocked {
     # after winget: only a mutool that reports the locked version counts
     $d = Find-Mutool
     if ($d -and (Mutool-Version $d) -eq $MutoolVersion) { return $d }
-    $hit = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\ArtifexSoftware.mutool*') -Recurse -Filter 'mutool.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $hit = Find-FirstFile @(Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\ArtifexSoftware.mutool*') 'mutool.exe'
     if ($hit -and (Mutool-Version $hit.DirectoryName) -eq $MutoolVersion) { return $hit.DirectoryName }
     return $null
 }
