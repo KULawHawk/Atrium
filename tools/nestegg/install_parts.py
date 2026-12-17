@@ -1821,6 +1821,24 @@ def locutus_capture(rep: Report, envs: Path, install_root: Path, dry: bool) -> N
                                "and its screens say so")
 
 
+def scratch_env(root: Path, environ: dict | None = None, make: bool = True) -> dict[str, str]:
+    """Keep pip's download cache and the temp folder on the install volume (IN-11: the C: drive must not fill while the
+    install volume has room). Process-only: values go into this process's environment (so pip and the environment builds
+    it starts inherit them) unless the person already set them; no user or machine setting is written. Not HF_HOME: the
+    readers load models from the default Hugging Face cache at run time, and a setting that lives only in this process
+    would hide the installed models from them. Returns what was set."""
+    env = os.environ if environ is None else environ
+    want = {"PIP_CACHE_DIR": root / "cache" / "pip", "TEMP": root / "tmp", "TMP": root / "tmp", "TMPDIR": root / "tmp"}
+    done = {}
+    for k, v in want.items():
+        if not env.get(k):
+            env[k] = str(v)
+            done[k] = str(v)
+            if make:
+                v.mkdir(parents=True, exist_ok=True)
+    return done
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, required=True)
@@ -1853,6 +1871,9 @@ def main(argv: list[str] | None = None) -> int:
     sums = load_sums(WIN)
     CFG_LOCK.update(cfg)
     INSTALL_ROOT["root"] = a.root or a.envs.parent
+    sc = scratch_env(INSTALL_ROOT["root"], make=not a.dry_run)
+    if sc:
+        print(f"scratch folders (this process only): pip cache {sc.get('PIP_CACHE_DIR', 'as set')}, temp {sc.get('TEMP', 'as set')}")
     PROBE_CFG.update(cfg.get("probe", {}))
     readers = []
     for p in parts:

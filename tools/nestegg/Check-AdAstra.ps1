@@ -114,6 +114,20 @@ if (Test-Path -LiteralPath $tessExe) {
     Row 'PASS' 'Tesseract' ("on PATH: {0}" -f (Get-Command tesseract).Source)
 } else { Row 'GAP' 'Tesseract' 'not found; installer adds it (one Windows security box)' }
 
+function Find-FirstFile([string[]]$Roots, [string]$Name) {
+    # Expand each root's wildcard first (only folders that exist), then search inside each one, bounded. Never
+    # Get-ChildItem -Path <pattern> -Recurse: on a drive root that walks the whole drive (CI runner: 5 minutes in
+    # Windows PowerShell 5.1, over 15 in PowerShell 7, which is why this check hung on the pwsh 7 move).
+    foreach ($r in $Roots) {
+        foreach ($d in @(Get-Item -Path $r -ErrorAction SilentlyContinue)) {
+            if (-not $d.PSIsContainer) { continue }
+            $hit = Get-ChildItem -LiteralPath $d.FullName -Recurse -Depth 6 -Filter $Name -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($hit) { return $hit }
+        }
+    }
+    return $null
+}
+
 # --- Poppler ---------------------------------------------------------------------------------
 # The same search as Install-Prereqs.ps1 Find-Poppler (env variables, PATH, then the folders winget and a hand unzip
 # use), so the check and phase 1 cannot disagree (IN-11 self-check 11/28: this check missed winget's per-user copy).
@@ -121,11 +135,9 @@ $pop = $null
 foreach ($c in @($env:CONCLAVE_POPPLER_BIN, $env:CONCLAVE_POPPLER_DIR)) { if (-not $pop -and $c -and (Test-Path -LiteralPath (Join-Path $c 'pdftoppm.exe'))) { $pop = $c } }
 if (-not $pop) { $g = Get-Command pdftoppm -ErrorAction SilentlyContinue; if ($g) { $pop = Split-Path -Parent $g.Source } }
 if (-not $pop) {
-    foreach ($r in @('C:\poppler*', (Join-Path $env:ProgramFiles 'poppler*'),
-                     (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\oschwartz10612.Poppler*'))) {
-        $hit = Get-ChildItem -Path $r -Recurse -Filter 'pdftoppm.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $pop -and $hit) { $pop = $hit.DirectoryName }
-    }
+    $hit = Find-FirstFile @('C:\poppler*', (Join-Path $env:ProgramFiles 'poppler*'),
+                            (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\oschwartz10612.Poppler*')) 'pdftoppm.exe'
+    if ($hit) { $pop = $hit.DirectoryName }
 }
 if ($pop) { Row 'PASS' 'Poppler' $pop } else { Row 'GAP' 'Poppler' 'not found; installer adds it with winget, per user (no Windows security box)' }
 
