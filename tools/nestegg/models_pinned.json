@@ -71,6 +71,22 @@
               "sha256_source": "measured from the original site at the pinned commit by saved-copies run 45174686732, and checked a second way: the saved bytes give the same git blob oid and byte size that the Hugging Face tree API lists for this path at this commit"
             }
           }
+        },
+        "timm_resnet18": {
+          "source": "huggingface",
+          "repo_id": "timm/resnet18.a1_in1k",
+          "revision": "491b427b45c94c7fb0e78b5474cc919aff584bbf",
+          "revision_ref": "main",
+          "pinned_in_code": false,
+          "license": "apache-2.0",
+          "files": {
+            "model.safetensors": {
+              "bytes": 46807446,
+              "sha256": "80c49dee3da4822c009c5a7fe591e9223c5a2cfcf95a4067ca4dfb5a7b89c612"
+            }
+          },
+          "revision_source": "UNPINNED in code: loaded by TableSurgeon's TATR models, whose config.json files (microsoft/table-transformer-detection and -structure-recognition at the pinned commits) set backbone resnet18 with use_timm_backbone and use_pretrained_backbone true, so from_pretrained has timm fetch timm/resnet18.a1_in1k (Hub main) before the checkpoint weights load. Traced 12/18/2026 (IN-16): on a box with the two TATR snapshots placed and HF_HUB_OFFLINE=1, TableSurgeon's read fails tatr_weights_unobtainable_offline with only this blob missing (the cache held models--timm--resnet18.a1_in1k/blobs/80c49dee...incomplete). Same pin and file as UNKNOWN_consumer.timm_resnet18 (proof build cache)",
+          "file_selection": "model.safetensors only (what timm downloads for a pretrained backbone; the proof build cache held only that blob)"
         }
       }
     },
