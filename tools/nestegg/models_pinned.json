@@ -1746,13 +1746,13 @@
           "source": "datalab_cdn",
           "pinned_in_code": true,
           "revision_source": "fixed URL + file name in library code: marker-pdf 1.10.2 marker/settings.py:14 (FONT_DIR = <site-packages>/static/fonts), :17 (FONT_NAME), :18 (FONT_PATH) and marker/util.py download_font() (fetched from ARTIFACT_URL/FONT_NAME at first read when the file is missing; ARTIFACT_URL https://models.datalab.to/artifacts). Pod run 1 (IN-16) needed it at first read.",
-          "license": "datalab model license (not read; the Go Noto Current font carries its own terms)",
+          "license": "Go Noto Current font; its terms are in the upstream repo github.com/satbyy/go-noto-universal (not read here); served by datalab's CDN",
           "files": {
             "GoNotoCurrent-Regular.ttf": {
               "url": "https://models.datalab.to/artifacts/GoNotoCurrent-Regular.ttf",
               "bytes": 14700060,
               "sha256": "882afbab965608c2d2bc627fd8016b962aa5a6be2d358f9de24a7b5967c5632e",
-              "sha256_source": "measured once on The Dude (IN-16 coordinator fetch of the datalab CDN file, 14,700,060 B); single measurement, no second check yet (datalab publishes no hash for it): re-measure on another machine"
+              "sha256_source": "measured on The Dude (IN-16, fetched from the datalab CDN, 14,700,060 B); checked a second way: the upstream GitHub release satbyy/go-noto-universal v7.0 asset GoNotoCurrent-Regular.ttf, fetched on the cloud box 12/18, has the same sha256 and size"
             }
           },
           "settings_dir": {
