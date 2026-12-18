@@ -42,9 +42,11 @@ packaging==26.3
 pandas==3.1.1
 pillow==12.3.0
 pix2tex==0.1.4
+psutil==7.2.2
 pydantic==2.14.4
 pydantic-core==2.50.5
 pygments==2.21.0
+pypdf==7.1.1
 python-dateutil==4.0.0
 pyyaml==6.0.4
 regex==2026.11.19
@@ -71,3 +73,4 @@ typing-inspection==0.4.5
 tzdata==2026.6
 urllib3==2.8.0
 x-transformers==0.15.0
+xxhash==4.1.0
