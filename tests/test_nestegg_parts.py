@@ -2088,7 +2088,12 @@ def test_measured_and_matched_lists_pass_and_unmeasured_lists_hold() -> None:
     assert m.list_is_measured(status["atrium_py3.13.txt"])
     # Negative controls: resolved-today and kit-recipe lists stay not measured, as does a missing status.
     assert not m.list_is_measured(status["harness_adapters_py3.13.txt"])
-    assert not m.list_is_measured(status["MarkerPdf_py3.13.txt"])
+    # MarkerPdf and FormulaLens were the last KIT RECIPE lists; IN-16 run 2 measured both, so the kit-recipe form is
+    # now checked as a literal (the exact status they carried) and a real still-unmeasured reader list stays a control.
+    assert m.list_is_measured(status["MarkerPdf_py3.13.txt"])
+    assert m.list_is_measured(status["FormulaLens_py3.13.txt"])
+    assert not m.list_is_measured("KIT RECIPE, resolved today, NOT matched to a pod freeze (ran on pod 1, whose freezes were never copied home and are gone)")
+    assert not m.list_is_measured(status["Adjudicator_py3.13.txt"])
     assert not m.list_is_measured(m.list_status("no_such_list.txt"))
     assert not m.list_is_measured("NOT MEASURED")
     # A hedged or partial MEASURED status never passes: only the full proof-run form counts (reviewer 3 follow-up 1).
