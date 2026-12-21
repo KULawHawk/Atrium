@@ -1,0 +1,2 @@
+pytest>=8
+pymupdf==1.26.7

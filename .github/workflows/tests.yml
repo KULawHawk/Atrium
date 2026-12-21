@@ -1,0 +1,46 @@
+# Atrium's own pytest suite (tests/), run on CI so nothing in it is skipped without anyone knowing.
+# ADDED check only: loosens nothing, changes no existing gate or threshold, and is NOT a required check.
+# 1. Installs pytest and PyMuPDF from .github/requirements-ci.txt with --require-hashes (every file hash-pinned).
+# 2. Runs the whole suite. A failing test fails the job.
+# 3. Fails (does not skip) when any test skipped because PyMuPDF could not be used, so the render cases of the
+#    audit-crop kits (tools/audit_crops) can never pass by silently skipping.
+# Cost: about 1 minute of ubuntu-latest per run; concurrency cancels stale runs.
+name: tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tests/**"
+      - "src/**"
+      - "tools/audit_crops/**"
+      - "pyproject.toml"
+      - ".github/requirements-ci.*"
+      - ".github/workflows/tests.yml"
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install pinned test tools (hashes required)
+        run: python -m pip install --require-hashes --no-deps -r .github/requirements-ci.txt
+      - name: Run tests/
+        run: python -m pytest -q -rs -p no:cacheprovider | tee pytest.log
+      - name: Fail if a PyMuPDF case was skipped
+        run: |
+          if grep -i "^SKIPPED.*pymupdf" pytest.log; then
+            echo "TESTS: FAIL a PyMuPDF test case was skipped (a skip is not a pass)"; exit 1
+          fi
+          echo "TESTS: PASS no PyMuPDF skips"
