@@ -18,3 +18,5 @@ def test_kit_tests_pass(folder, name, marker):
     done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / folder / name)], capture_output=True, text=True, timeout=300)
     last = (done.stdout.strip().splitlines() or [""])[-1]
     assert done.returncode == 0 and last.startswith(marker) and "failed=0" in last, done.stdout[-800:] + done.stderr[-800:]
+    if "SKIPPED=0" not in last:  # a skip is not a pass: report it as a pytest skip so it is visible
+        pytest.skip(f"kit tests skipped some cases (PyMuPDF missing?): {last}")
