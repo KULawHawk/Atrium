@@ -88,7 +88,7 @@ def test_launcher_is_pinned_pwsh_ascii_crlf_and_calls_the_one_part_with_the_swit
     text = raw.decode("ascii")
     assert "pwsh-7.6.11" in text and "Rebuild-WorkbenchTestEnv.ps1" in text and "AssumeYes" not in text
     code = PS1.read_text(encoding="ascii")
-    assert "'--only', 'workbench', '--keep-test-env'" in code
+    assert "'--only', $Part, '--keep-test-env'" in code
     assert "WORKBENCH-TEST-ENV: PASS" in code and "WORKBENCH-TEST-ENV: FAIL" in code
     assert code.count("exit ") == 2  # Done() and the PowerShell-7 guard; every other path goes through Done
 
@@ -99,3 +99,29 @@ def test_launcher_ends_on_one_verdict_and_removes_nothing() -> None:
         assert bad not in code
     lines = [ln for ln in code.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     assert lines[-1].lstrip().startswith("Done (\"WORKBENCH-TEST-ENV: PASS")
+
+
+def test_launcher_checks_the_parts_own_locked_list_not_a_hard_coded_import() -> None:
+    """The first cut imported pytest, pytestqt and lingua. lingua is not in the Workbench test list (only babel's),
+    so a correct Workbench test env would have ended FAIL. The check now reads the part's own list."""
+    code = PS1.read_text(encoding="ascii")
+    assert "lingua" not in code and "import pytest" not in code
+    assert "pip list --format=json" in code and "pip check" in code
+    assert "$pt[0].test_env.list" in code
+
+
+def test_launcher_part_defaults_to_workbench_and_must_have_a_test_env() -> None:
+    code = PS1.read_text(encoding="ascii")
+    assert "[string]$Part = 'workbench'" in code
+    assert "is not a part with a locked test environment" in code
+    assert "($Part + '-test\\Scripts\\python.exe')" in code
+
+
+def test_every_list_the_launcher_can_check_exists_and_has_pins() -> None:
+    import json
+    cfg = json.loads((NESTEGG / "parts.json").read_text(encoding="utf-8"))
+    parts = [p for p in cfg["parts"] if p.get("test_env")]
+    assert any(p["name"] == "workbench" for p in parts)
+    for p in parts:
+        lines = (NESTEGG / "locks" / "lists" / p["test_env"]["list"]).read_text(encoding="utf-8").splitlines()
+        assert any("==" in ln for ln in lines), p["name"]
