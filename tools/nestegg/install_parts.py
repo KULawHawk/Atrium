@@ -601,10 +601,14 @@ def _not_reached(mod: str, skip_mods: tuple[str, ...]) -> bool:
     return any(mod == k or mod.startswith(k + ".") for k in skip_mods)
 
 
+LAST_UNPARSED: list[Path] = []  # files the last scan_imports could not parse: their imports were never probed (a FAIL row, never a skip)
+
+
 def scan_imports(dirs: list[Path], local: set[str], skip: tuple[str, ...] = (),
                  skip_mods: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
     """Packages of the part, and every outside top-level module its non-test code imports."""
     pkgs, mods = [], set()
+    LAST_UNPARSED.clear()
     for d in dirs:
         base = d / "src" if (d / "src").is_dir() else d
         pkgs += [c.name for c in base.iterdir() if c.is_dir() and (c / "__init__.py").exists()
@@ -621,6 +625,7 @@ def scan_imports(dirs: list[Path], local: set[str], skip: tuple[str, ...] = (),
             try:
                 tree = ast.parse(f.read_text(encoding="utf-8", errors="replace"))
             except SyntaxError:
+                LAST_UNPARSED.append(f)
                 continue
             for n in ast.walk(tree):
                 if isinstance(n, ast.Import):
@@ -1043,6 +1048,8 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
         if mod in third or mod not in glob_ign:  # a project-wide entry is printed only where the part imports it
             rep.row("INFO", f"{part['name']} not probed", f"{mod}: {why}")
     third = [t for t in third if t not in ignore]
+    for f in LAST_UNPARSED:  # its imports were never probed: say so, never skip it quietly
+        rep.row("FAIL", f"{part['name']} unparsed file", f"{f} has a syntax error, so its imports were not probed")
     hold = part.get("hold", {})
     third = [t for t in third if t not in hold]
     for mod, why in sorted(hold.items()):
