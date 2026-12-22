@@ -119,12 +119,23 @@ def pytest_cmd(py, noqt: list[str]) -> list:
     return [py, "-m", "pytest", "-v", "-p", "no:cacheprovider", "-p", "adastra_nohello", *noqt, "tests"]
 
 
+# Key-named variables never reach a child (R3b IN-11 v6h B1, SEC-1/SEC-6): a part's tests and pip inherit this process's
+# environment, and live_api suites at the pinned Conclave commit call the hosted API whenever the Anthropic key variable is set.
+# Same name pattern as the launcher's key check (IN11_RUN.ps1) and RUN_WITH_ALLOWLIST_ENV rev3.
+KEY_LIKE = re.compile(r"(?i)(^|[_\-.])(KEY|KEYS|TOKEN|SECRET|PASSWORD|PASSWD|PIN|PAT|CREDENTIAL|CREDENTIALS|AUTH|COOKIE|SESSION|SAS|PRIVATE)($|[_\-.])|APIKEY|ACCESSKEY|TOKEN|SECRET|PASSW|CREDENTIAL")
+
+
+def strip_key_vars(env: dict[str, str]) -> dict[str, str]:
+    """A copy of ``env`` without any key-named variable. Names are matched, values never read or printed."""
+    return {k: v for k, v in env.items() if not KEY_LIKE.search(k)}
+
+
 def pytest_env(root: Path | None = None) -> dict[str, str]:
     """This process's environment plus the guard folder on PYTHONPATH (only for that child; nothing is set for the user).
     On an install volume that cannot make symlinks (exFAT) the test run's temp folder moves to the system temp folder,
     so a test that makes a symlink meets the real answer of a volume that can (IN-11 v6f: apexbridge's marker test died
     with WinError 1 on E:); where the system volume refuses too, that test fails honestly with the system's own error."""
-    env = dict(os.environ)
+    env = strip_key_vars(dict(os.environ))
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(HERE / "guards"), env.get("PYTHONPATH", "")) if p)
     env["PYTHONFAULTHANDLER"] = "1"  # a hard crash prints the Python stack into the log
     if root is not None and WIN and _volume_without_symlinks(root):
@@ -154,7 +165,8 @@ def run(cmd: list[str], log: Path, cwd: Path | None = None, env: dict | None = N
         fh.write("\n$ " + " ".join(map(str, cmd)) + ("   [own console]" if flags else "") + "\n")
         fh.flush()
         try:
-            return subprocess.run(list(map(str, cmd)), stdout=fh, stderr=subprocess.STDOUT, cwd=cwd, env=env,
+            return subprocess.run(list(map(str, cmd)), stdout=fh, stderr=subprocess.STDOUT, cwd=cwd,
+                                  env=strip_key_vars(dict(os.environ) if env is None else dict(env)),
                                   **({"creationflags": flags} if flags else {})).returncode
         except OSError as exc:  # a missing program is a named FAIL upstream, never a crash
             fh.write(f"could not start: {exc}\n")
