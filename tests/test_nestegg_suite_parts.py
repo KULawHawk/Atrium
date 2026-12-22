@@ -70,3 +70,9 @@ def test_the_union_env_names_the_four_suites_it_also_runs() -> None:
                          "conclave_integration_claimclass_pipeline", "conclave_integration_classifier_voting"}
     for name in also:
         assert not any(name in p["roots"][:1] for n, p in PARTS.items() if n != "contracts"), name
+
+
+def test_both_union_parts_name_tesseract_so_a_machine_without_it_fails_loudly() -> None:
+    """e2e skips 90 of 203 tests when tesseract is not on PATH: the program row is what turns that into a FAIL, not a green skip."""
+    for name in ("contracts", "e2e_regression"):
+        assert "tesseract" in PARTS[name]["programs"], name
