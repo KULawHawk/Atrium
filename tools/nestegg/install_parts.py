@@ -170,9 +170,10 @@ def manifest_env_names() -> frozenset[str]:
     return _MANIFEST_NAMES[key]
 
 
-def local_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """The allow-list environment for a child that needs no network and no credential (a probe, pip check, a self-test)."""
-    return ce.child_env("local", extra, also=manifest_env_names())
+def local_env(extra: dict[str, str] | None = None, also_names: tuple[str, ...] | list[str] = ()) -> dict[str, str]:
+    """The allow-list environment for a child that needs no network and no credential (a probe, pip check, a self-test).
+    ``also_names``: exact names the manifest says this one child depends on (settings_dir.env_names), nothing else."""
+    return ce.child_env("local", extra, also=manifest_env_names() | frozenset(also_names))
 
 
 def pytest_env(root: Path | None = None) -> dict[str, str]:
@@ -1358,9 +1359,12 @@ PLACEABLE = ("huggingface", "github_release", "datalab_cdn", "modelscope")  # mo
 
 
 def _settings_dir(envs: Path, sd: dict, log: Path) -> Path | None:
-    """The model folder as the reader's own library computes it, read in that library's environment."""
+    """The model folder as the reader's own library computes it, read in that library's environment. The library reads its own
+    override variable from the plain environment (surya: MODEL_CACHE_DIR, marker: FONT_DIR): the manifest names it in
+    ``env_names`` and ONLY those names reach this child, so the installer places and checks the folder the reader will use
+    (the allow-list would otherwise drop it and the model row would be a false OK: R3j on #199)."""
     try:
-        r = subprocess.run([str(env_python(envs / sd["env"])), "-I", "-c", sd["code"]], env=local_env(), capture_output=True, text=True,
+        r = subprocess.run([str(env_python(envs / sd["env"])), "-I", "-c", sd["code"]], env=local_env(also_names=sd.get("env_names", ())), capture_output=True, text=True,
                            check=False)
     except OSError as exc:  # the environment is not built: a named FAIL upstream
         with log.open("a", encoding="utf-8") as fh:
