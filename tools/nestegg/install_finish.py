@@ -387,6 +387,8 @@ def shortcuts(rep: Report, lay: Layout, starts: dict[str, Path], desktop: bool, 
             continue
         if lnk.exists() and str(lnk) not in owned:
             rep.row("WARN", label, f"{lnk} already exists and is not this installer's; left untouched")
+            made.append({"kind": kind, "path": str(lnk), "target": str(target), "managed": False, "left_untouched": True,
+                         "note": "the user's own shortcut, left alone; doctor only checks that it still exists"})
             continue
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -686,10 +688,16 @@ def doctor(rep: Report, lay: Layout, shell=None) -> None:
         rep.row("FAIL", "install inventory", f"{lay.inventory}: schema_version must be {INVENTORY_SCHEMA}")
     else:
         bad = 0
-        if not any(isinstance(t, dict) and t.get("managed") for t in inv.get("external_touchpoints", [])):
-            # nothing examined is not a pass: an inventory that lost its entries would hide every missing shortcut
-            rep.row("FAIL", "install inventory", f"{lay.inventory} lists no managed touchpoints, so nothing was checked (run the installer again)")
-            bad += 1
+        tps = [t for t in inv.get("external_touchpoints", []) if isinstance(t, dict)]
+        if not any(t.get("managed") for t in tps):
+            # nothing examined is not a pass: an inventory that lost its entries would hide every missing shortcut.
+            # The one legitimate zero: every shortcut already existed as the user's own and was left alone (recorded, and still there)
+            theirs = [t for t in tps if t.get("left_untouched") and Path(t.get("path", "")).exists()]
+            if not theirs:
+                rep.row("FAIL", "install inventory", f"{lay.inventory} lists no managed touchpoints, so nothing was checked (run the installer again)")
+                bad += 1
+            else:
+                rep.row("INFO", "install inventory", f"no managed touchpoints: {len(theirs)} shortcut(s) already existed as the user's own and were left untouched")
         for t in inv.get("external_touchpoints", []):
             if not isinstance(t, dict) or not t.get("managed"):
                 continue
