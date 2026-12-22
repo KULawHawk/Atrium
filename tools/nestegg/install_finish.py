@@ -57,6 +57,8 @@ WIN = os.name == "nt"
 # working is never cut. A reading that cannot be taken (None) or CPU below the floor never counts as progress,
 # so jitter cannot keep a hung start alive.
 SMOKE_TIMEOUT_S = 900
+PS_QUIET_S = 120       # QUIET period for one PowerShell 7 call (shortcut folders, .lnk read/write)
+VERSION_QUIET_S = 60   # QUIET period for a `python --version` probe
 SMOKE_MIN_CPU_FRACTION = 0.01  # of one core, over a sample window
 SMOKE_SAMPLE_S = 10.0
 INVENTORY_SCHEMA = 1
@@ -152,8 +154,9 @@ class WindowsShell:
         why = pwsh_problem(exe)
         if why:
             return subprocess.CompletedProcess([exe], 1, stdout="", stderr=why)
-        return subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", script],
-                              capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=120)
+        # 120 s is a QUIET period (RUN-3), not a whole-run clock; a quiet stop raises TimeoutExpired as before
+        return run_with_guard([exe, "-NoProfile", "-NonInteractive", "-Command", script], PS_QUIET_S,
+                              env=dict(os.environ, **(env or {})))
 
     def folders(self) -> tuple[Path, Path]:
         if not WIN:
@@ -423,7 +426,7 @@ def interpreter_touchpoints(found: dict) -> list[dict]:
             continue
         ver = None
         try:
-            r = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60)
+            r = run_with_guard([path, "--version"], VERSION_QUIET_S)
             ver = (r.stdout or r.stderr).strip().removeprefix("Python ").strip() or None
         except (OSError, subprocess.SubprocessError):
             pass
@@ -559,6 +562,52 @@ def wait_with_progress_guard(proc, out_files, quiet_s: float, *, activity=None, 
             last_note = now
         sleep(poll_s)
     return True
+
+
+def kill_tree(proc, psutil_mod=None) -> None:
+    """Stop only the process this module started, and its descendants (psutil when it can be loaded)."""
+    if psutil_mod is not None:
+        try:
+            for child in psutil_mod.Process(proc.pid).children(recursive=True):
+                try:
+                    child.kill()
+                except psutil_mod.Error:
+                    pass
+        except Exception:  # noqa: BLE001 - the process is already gone; the parent is killed below
+            pass
+    proc.kill()
+    proc.wait()
+
+
+def run_with_guard(argv, quiet_s: float, *, env=None, psutil_mod=None, clock=time.monotonic, sleep=time.sleep,
+                   poll_s: float = 0.5, popen=subprocess.Popen, say=None) -> subprocess.CompletedProcess:
+    """subprocess.run(argv, capture_output=True, text=True, timeout=quiet_s) with `quiet_s` as a QUIET period (RUN-3):
+    stopped only after that long with no output growth and no CPU progress, never by a whole-run clock. A quiet stop kills
+    the process this call started and its descendants and raises subprocess.TimeoutExpired, so the callers' loud failure paths are unchanged.
+    Capture is anonymous (nothing created by name, nothing to delete, SEC-8). Without psutil it says so and only output
+    counts."""
+    say = say or (lambda m: print(m, file=sys.stderr))
+    if psutil_mod is None:
+        try:
+            import psutil as psutil_mod  # type: ignore[no-redef]
+        except ImportError:
+            psutil_mod = None
+    if psutil_mod is None:
+        say(f"guard: psutil could not be loaded, so only output counts as progress and {argv[0]} acts like a fixed "
+            f"{quiet_s:.0f}s quiet period")
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fo, \
+            tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fe:
+        proc = popen(argv, stdout=fo, stderr=fe, env=env)
+        ended = wait_with_progress_guard(
+            proc, [fo, fe], float(quiet_s), clock=clock, sleep=sleep, poll_s=poll_s,
+            activity=(lambda: tree_cpu_seconds(proc.pid, psutil_mod)) if psutil_mod is not None else None,
+            note=lambda m: say(f"{argv[0]}: {m}"))
+        if not ended:
+            kill_tree(proc, psutil_mod)
+            raise subprocess.TimeoutExpired(argv, quiet_s)
+        fo.flush(); fe.flush()
+        fo.seek(0); fe.seek(0)
+        return subprocess.CompletedProcess(argv, proc.returncode, fo.read(), fe.read())
 
 
 def core_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIMEOUT_S) -> None:

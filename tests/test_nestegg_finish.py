@@ -381,11 +381,11 @@ def test_windows_shell_uses_the_pinned_pwsh_when_the_launcher_sets_it(monkeypatc
     m = _mod()
     seen: list[list[str]] = []
 
-    def fake_run(argv, **kw):
+    def fake_run(argv, quiet_s, **kw):    # the seam moved from subprocess.run to the quiet-period runner (RUN-3)
         seen.append(list(argv))
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    monkeypatch.setattr(m, "run_with_guard", fake_run)
     monkeypatch.setenv("ADASTRA_PWSH", r"C:\tools\pwsh-7.6.11\pwsh.exe")
     m.WindowsShell()._ps("1")
     assert seen[-1][0] == r"C:\tools\pwsh-7.6.11\pwsh.exe"
@@ -678,3 +678,166 @@ def test_load_psutil_is_none_when_nowhere(tmp_path, monkeypatch) -> None:
     m = _mod()
     monkeypatch.setitem(sys.modules, "psutil", None)
     assert m.load_psutil(m.Layout(tmp_path / "nothing")) is None
+
+
+# ---- RUN-3: the PowerShell call (was 120 s) and the interpreter probe (was 60 s) are quiet periods, not wall clocks ----
+def test_run_with_guard_lets_a_slow_run_that_keeps_printing_finish_past_the_quiet_period() -> None:
+    m = _mod()
+    code = "import time,sys\nfor i in range(8):\n print('tick',flush=True); time.sleep(0.4)\nprint('done')"
+    r = m.run_with_guard([sys.executable, "-c", code], 1.5, psutil_mod=None, poll_s=0.1, say=lambda _m: None)
+    assert r.returncode == 0 and r.stdout.strip().endswith("done")     # ran ~3.2 s against a 1.5 s quiet period
+
+
+def test_run_with_guard_stops_and_kills_a_silent_hung_run_and_raises_timeoutexpired() -> None:
+    import subprocess as sp
+    m = _mod()
+    with pytest.raises(sp.TimeoutExpired):
+        m.run_with_guard([sys.executable, "-c", "import time; time.sleep(60)"], 1.0, psutil_mod=None, poll_s=0.1,
+                         say=lambda _m: None)
+
+
+def test_run_with_guard_says_so_loudly_when_psutil_is_absent(monkeypatch) -> None:
+    m = _mod()
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    said: list[str] = []
+    m.run_with_guard([sys.executable, "-c", "print(1)"], 5, poll_s=0.1, say=said.append)
+    assert any("psutil could not be loaded" in s for s in said)
+
+
+def test_the_powershell_call_and_the_interpreter_probe_use_the_quiet_period(monkeypatch, tmp_path) -> None:
+    m = _mod()
+    seen: list[tuple[list, float]] = []
+
+    def fake(argv, quiet_s, **kw):
+        seen.append((list(argv), quiet_s))
+        import subprocess as sp
+        return sp.CompletedProcess(argv, 0, "3.13.1", "")
+
+    monkeypatch.setattr(m, "run_with_guard", fake)
+    monkeypatch.setattr(m, "pwsh_problem", lambda exe: "")
+    m.WindowsShell()._ps("Write-Output 1")
+    out = m.interpreter_touchpoints({"python": "C:/py/python.exe"})
+    assert seen[0][1] == 120 and seen[1] == (["C:/py/python.exe", "--version"], 60)
+    assert out and out[0]["version"] == "3.13.1"
+
+
+def test_install_finish_no_longer_has_the_two_wall_clock_timeouts() -> None:
+    text = (NESTEGG / "install_finish.py").read_text(encoding="utf-8")
+    assert "timeout=120" not in text and "timeout=60)" not in text
+
+
+# ---- real-child proofs for run_with_guard (kill path, not-killed path, rc, env, psutil wiring) ----
+def _pid_gone(pid, wait_s=5.0):
+    import time
+    psutil = pytest.importorskip("psutil")
+    end = time.time() + wait_s
+    while time.time() < end:
+        if not psutil.pid_exists(pid):
+            return True
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+_NEST = (
+    "import subprocess,sys,time,os\n"
+    "mid=\"import subprocess,sys,time;g=subprocess.Popen([sys.executable,'-c','import time;time.sleep(120)']);"
+    "open(sys.argv[1]+'.g','w').write(str(g.pid));time.sleep(120)\"\n"
+    "c=subprocess.Popen([sys.executable,'-c',mid,sys.argv[1]])\n"
+    "open(sys.argv[1],'w').write('%d %d'%(os.getpid(),c.pid));time.sleep(120)\n"
+)
+
+
+def test_a_quiet_stop_leaves_no_process_of_the_hung_tree_alive(tmp_path) -> None:
+    import subprocess as sp
+    psutil = pytest.importorskip("psutil")
+    m = _mod()
+    import time
+    pids = tmp_path / "pids.txt"
+    t0 = time.time()
+    with pytest.raises(sp.TimeoutExpired):
+        m.run_with_guard([sys.executable, "-c", _NEST, str(pids)], 3.0, psutil_mod=psutil, poll_s=0.1,
+                         say=lambda _m: None)
+    assert time.time() - t0 < 60, "the guard waited for the hung parent to end by itself instead of killing it"
+    parent, child = (int(x) for x in pids.read_text().split())
+    grand = int((tmp_path / "pids.txt.g").read_text())
+    assert _pid_gone(parent) and _pid_gone(child) and _pid_gone(grand)
+
+
+def test_a_quiet_stop_without_psutil_still_kills_the_process_it_started(tmp_path) -> None:
+    import subprocess as sp
+    m = _mod()
+    pidf = tmp_path / "pid.txt"
+    code = f"import os,time;open({str(pidf)!r},'w').write(str(os.getpid()));time.sleep(120)"
+    import time
+    t0 = time.time()
+    with pytest.raises(sp.TimeoutExpired):
+        m.run_with_guard([sys.executable, "-c", code], 1.0, psutil_mod=None, poll_s=0.1, say=lambda _m: None)
+    assert time.time() - t0 < 60, "the guard waited for the hung process to end by itself instead of killing it"
+    assert _pid_gone(int(pidf.read_text()))
+
+
+def test_the_real_return_code_and_both_streams_come_back(tmp_path) -> None:
+    m = _mod()
+    r = m.run_with_guard([sys.executable, "-c", "import sys;print('o');print('e',file=sys.stderr);sys.exit(7)"], 30,
+                         psutil_mod=None, say=lambda _m: None)
+    assert r.returncode == 7 and r.stdout.strip() == "o" and r.stderr.strip() == "e"
+
+
+def test_the_callers_environment_reaches_the_child() -> None:
+    m = _mod()
+    env = dict(os.environ, NESTEGG_GUARD_PROBE="value-123")
+    r = m.run_with_guard([sys.executable, "-c", "import os;print(os.environ.get('NESTEGG_GUARD_PROBE'))"], 30,
+                         env=env, psutil_mod=None, say=lambda _m: None)
+    assert r.stdout.strip() == "value-123"
+
+
+def test_a_run_that_only_writes_to_stderr_is_never_stopped_past_the_quiet_period() -> None:
+    m = _mod()
+    code = "import sys,time\nfor i in range(8):\n print('t',file=sys.stderr,flush=True);time.sleep(0.4)"
+    r = m.run_with_guard([sys.executable, "-c", code], 1.5, psutil_mod=None, poll_s=0.1, say=lambda _m: None)
+    assert r.returncode == 0 and r.stderr.count("t") == 8
+
+
+def test_a_silent_busy_run_is_kept_alive_by_the_cpu_reading_run_with_guard_wires_up(monkeypatch) -> None:
+    psutil = pytest.importorskip("psutil")
+    m = _mod()
+    monkeypatch.setattr(m, "SMOKE_SAMPLE_S", 0.5)
+    code = "import time\nt=time.time()\nwhile time.time()-t<5: sum(range(10000))"
+    r = m.run_with_guard([sys.executable, "-c", code], 2.0, psutil_mod=psutil, poll_s=0.1, say=lambda _m: None)
+    assert r.returncode == 0
+
+
+def test_a_silent_idle_run_is_stopped_even_with_a_working_cpu_reading() -> None:
+    import subprocess as sp
+    psutil = pytest.importorskip("psutil")
+    m = _mod()
+    monkeypatch_sample = 0.5
+    m.SMOKE_SAMPLE_S = monkeypatch_sample
+    with pytest.raises(sp.TimeoutExpired):
+        m.run_with_guard([sys.executable, "-c", "import time;time.sleep(60)"], 2.0, psutil_mod=psutil, poll_s=0.1,
+                         say=lambda _m: None)
+
+
+def test_the_psutil_module_handed_in_is_the_one_the_cpu_reading_uses(monkeypatch) -> None:
+    m = _mod()
+    seen = []
+    fake = object()
+    monkeypatch.setattr(m, "tree_cpu_seconds", lambda pid, ps=None: (seen.append(ps), 1.0)[1])
+    monkeypatch.setattr(m, "SMOKE_SAMPLE_S", 0.2)
+    m.run_with_guard([sys.executable, "-c", "import time;time.sleep(1)"], 30, psutil_mod=fake, poll_s=0.1,
+                     say=lambda _m: None)
+    assert seen and all(x is fake for x in seen)
+
+
+def test_the_note_callback_is_prefixed_with_the_command_and_says_still_working() -> None:
+    m = _mod()
+    said: list[str] = []
+    code = "import time\nfor i in range(10):\n print('t',flush=True);time.sleep(0.3)"
+    m.run_with_guard([sys.executable, "-c", code], 1.0, psutil_mod=None, poll_s=0.1, say=said.append)
+    notes = [s for s in said if s.startswith(sys.executable + ": ")]
+    assert notes, said
