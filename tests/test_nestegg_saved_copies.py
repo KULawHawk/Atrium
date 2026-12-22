@@ -980,3 +980,49 @@ def test_a_parent_with_no_download_address_is_a_problem_not_a_pass(monkeypatch) 
             "children": {"a.bin": "ab" * 32}}
     probs = m.prove_contained([item], lambda url, dest: (_ for _ in ()).throw(AssertionError("must not fetch")))
     assert len(probs) == 1 and "no download address" in probs[0] and "zzz-1.0" in probs[0]
+
+
+def test_a_proof_problem_alone_fails_the_models_build_even_when_every_download_succeeds(monkeypatch, capsys) -> None:
+    """The earlier main() test also failed the download, so rc was 1 anyway. Here the file downloads and verifies, saves
+    (PASS row), and ONLY the containment proof fails: rc must still be 1."""
+    import hashlib
+    import subprocess
+    m = _build()
+    data = b"payload"
+    sha = hashlib.sha256(data).hexdigest()
+    monkeypatch.setattr(m, "prove_contained", lambda items, fetch=None: ["x.json: a.bin is not inside p.tar"])
+    monkeypatch.setattr(m, "release_assets", lambda repo, tag: set())
+    monkeypatch.setattr(m, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(m, "model_items", lambda: [{"sha256": sha, "name": "one.bin", "bytes": len(data), "url": "https://example.invalid/one.bin"}])
+    monkeypatch.setattr(m.urllib.request, "urlretrieve", lambda url, dest: Path(dest).write_bytes(data))
+    rc = m.main(["--repo", "o/r", "--kind", "models"])
+    out = capsys.readouterr().out
+    assert "PASS  one.bin" in out  # the download path succeeded
+    assert "FAIL  contained file  x.json: a.bin is not inside p.tar" in out
+    assert rc == 1 and "SAVED-RELEASE: FAIL 1" in out
+    monkeypatch.setattr(m, "prove_contained", lambda items, fetch=None: [])
+    assert m.main(["--repo", "o/r", "--kind", "models"]) == 0  # and with nothing wrong the same run passes
+
+
+def test_a_directory_member_in_an_archive_does_not_break_the_proof(tmp_path) -> None:
+    import hashlib
+    import io
+    import shutil
+    import tarfile
+    m = _build()
+    tp = tmp_path / "d.tar"
+    body = b"inside"
+    with tarfile.open(tp, "w") as tf:
+        d = tarfile.TarInfo("sub")
+        d.type = tarfile.DIRTYPE
+        tf.addfile(d)
+        ti = tarfile.TarInfo("sub/a.bin")
+        ti.size = len(body)
+        tf.addfile(ti, io.BytesIO(body))
+    psha = hashlib.sha256(tp.read_bytes()).hexdigest()
+    item = {"kind": "archive", "in": "x.json", "parent": {"name": "d.tar", "sha256": psha, "bytes": None, "url": "https://example.invalid/d.tar"},
+            "children": {"a.bin": hashlib.sha256(body).hexdigest()}}
+    fetch = lambda url, dest: shutil.copy(tp, dest)
+    assert m.prove_contained([item], fetch) == []
+    item["children"] = {"sub": hashlib.sha256(b"").hexdigest()}  # a directory is not a file: the empty-file hash is not "inside"
+    assert any("is not inside" in p for p in m.prove_contained([item], fetch))
