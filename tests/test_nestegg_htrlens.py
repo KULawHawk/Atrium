@@ -160,3 +160,92 @@ def test_workflow_wires_the_kraken_cache_into_both_steps() -> None:
     sha = json.loads(MANIFEST.read_text(encoding="utf-8"))["kraken"]["sha256"]
     assert f"key: kraken-{sha}" in wf
     assert wf.count("NESTEGG_KRAKEN_CACHE_DIR: ${{ runner.temp }}/kraken-cache") == 2
+
+
+# --- follow-up: pin the three places the second reviewer's mutants survived ----------------------------------
+
+def test_kraken_ci_cache_file_is_named_by_the_pinned_sha256(tmp_path: Path, monkeypatch) -> None:
+    m, k = _mod(), _k()
+    monkeypatch.setenv("NESTEGG_KRAKEN_CACHE_DIR", str(tmp_path))
+    assert m._from_cache_dir(k, tmp_path) is None
+    (tmp_path / "wrong-name.mlmodel").write_bytes(b"kraken-bytes")
+    assert m._from_cache_dir(k, tmp_path) is None  # only <sha256>.mlmodel counts
+    named = tmp_path / (k["sha256"] + ".mlmodel")  # the literal convention, not rebuilt from the code
+    named.write_bytes(b"kraken-bytes")
+    assert m._from_cache_dir(k, tmp_path) == named
+    monkeypatch.delenv("NESTEGG_KRAKEN_CACHE_DIR")
+    assert m._from_cache_dir(k, tmp_path) is None
+
+
+def test_kraken_fill_writes_the_name_the_lookup_reads(tmp_path: Path, monkeypatch) -> None:
+    m, k = _mod(), _k()
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("NESTEGG_KRAKEN_CACHE_DIR", str(cache))
+    f = tmp_path / "z.bin"
+    f.write_bytes(b"kraken-bytes")
+    m.obtain_kraken(m.Report(), k, tmp_path, sources=(("Zenodo", _src(f, [], "z")),))
+    assert (cache / (k["sha256"] + ".mlmodel")).is_file()
+    assert m._from_cache_dir(k, tmp_path) == cache / (k["sha256"] + ".mlmodel")
+
+
+def test_kraken_poisoned_cache_is_refused_and_not_reused(tmp_path: Path, monkeypatch, capsys) -> None:
+    m, k = _mod(), _k()
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    poisoned = cache / (k["sha256"] + ".mlmodel")
+    poisoned.write_bytes(b"POISONED")
+    monkeypatch.setenv("NESTEGG_KRAKEN_CACHE_DIR", str(cache))
+    good = tmp_path / "good.bin"
+    good.write_bytes(b"kraken-bytes")
+    res = m.obtain_kraken(m.Report(), k, tmp_path, sources=(("CI cache", lambda: m._from_cache_dir(k, tmp_path)),
+                                                              ("Zenodo", _src(good, [], "z"))))
+    assert res == (good, "Zenodo")  # the poisoned file was not the one returned
+    assert "CI cache gave sha256" in capsys.readouterr().out
+    assert poisoned.read_bytes() == b"POISONED"  # left as found; never overwritten, never deleted
+    # and with nothing else to fall back on, the poisoned entry alone is a FAIL, not a pass
+    rep = m.Report()
+    assert m.obtain_kraken(rep, k, tmp_path, sources=(("CI cache", lambda: m._from_cache_dir(k, tmp_path)),
+                                                       ("Zenodo", _src(None, [], "z")))) is None
+    assert rep.fails == 1
+
+
+def test_fetch_kraken_with_no_source_is_exactly_one_named_fail(tmp_path: Path, monkeypatch, capsys) -> None:
+    m, man = _mod(), json.loads(MANIFEST.read_text(encoding="utf-8"))
+    cache = tmp_path / "kcache"
+    monkeypatch.setattr(m, "kraken_cache_dir", lambda: cache)
+    monkeypatch.setattr(m, "_from_cache_dir", lambda k, w: None)
+    monkeypatch.setattr(m, "_from_saved_copies", lambda r, k, w: None)
+    monkeypatch.setattr(m, "_from_zenodo", lambda r, k, w: None)
+    rep = m.Report()
+    assert m.fetch_kraken(rep, man, False, False) is None
+    out = capsys.readouterr().out
+    assert rep.fails == 1  # one FAIL: no second "missing" row from carrying on after the failure
+    assert "no source gave the pinned bytes" in out and "Zenodo: nothing" in out
+    assert not (cache / man["kraken"]["cache_name"]).exists()
+
+
+def test_fetch_kraken_measure_with_no_source_prints_no_measurement(tmp_path: Path, monkeypatch, capsys) -> None:
+    m, man = _mod(), json.loads(MANIFEST.read_text(encoding="utf-8"))
+    monkeypatch.setattr(m, "obtain_kraken", lambda rep, k, work, sources=None: (rep.row("FAIL", "Kraken model", "none"), None)[1])
+    rep = m.Report()
+    m.fetch_kraken(rep, man, False, True)
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and "MEASURED" not in out
+
+
+def test_fetch_kraken_copies_from_cache_and_leaves_the_source_in_place(tmp_path: Path, monkeypatch) -> None:
+    m = _mod()
+    data = b"kraken-bytes"
+    man = {"kraken": {"doi": "10.0/x", "cache_name": "10.0_x", "sha256": hashlib.sha256(data).hexdigest(),
+                      "bytes": len(data), "file_name": "m.mlmodel", "license": "cc-by-4.0"}}
+    src = tmp_path / "ci-cache" / "src.mlmodel"
+    src.parent.mkdir()
+    src.write_bytes(data)
+    cache = tmp_path / "kcache"
+    monkeypatch.setattr(m, "kraken_cache_dir", lambda: cache)
+    monkeypatch.setattr(m, "obtain_kraken", lambda rep, k, work, sources=None: (src, "CI cache"))
+    rep = m.Report()
+    m.fetch_kraken(rep, man, False, False)
+    assert rep.fails == 0
+    assert (cache / "10.0_x").read_bytes() == data
+    assert src.read_bytes() == data  # copied, not moved: the cache / saved copy keeps its file
