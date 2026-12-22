@@ -48,6 +48,10 @@
       "name": "Tesseract OCR", "version": "5.4.0.20240606", "winget_id": "", "licence": "Apache-2.0",
       "url": "https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe", "file_name": "tesseract-ocr-w64-setup-5.4.0.20240606.exe",
       "sha256": "c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9", "bytes": 50175248,
+      "contained_files": {
+        "tessdata/eng.traineddata": {"sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2", "bytes": 4113088},
+        "tessdata/osd.traineddata": {"sha256": "9cf5d576fcc47564f11265841e5ca839001e7e6f38ff7f7aacf46d15a96b00ff", "bytes": 10562727}
+      },
       "measured": "Decision 17 A pin (Install-Prereqs.ps1 $TessSetupSha256); downloaded again 11/26 7:57 PM CT: 50,175,248 bytes, same sha256"
     },
     "pwsh7": {
@@ -55,6 +59,24 @@
       "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip", "file_name": "PowerShell-7.6.11-win-x64.zip",
       "sha256": "6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a", "bytes": 109631526,
       "measured": "downloaded by the offline-backups thread 12/21 about 10:58 PM CT: 109,631,526 bytes, sha256 equals the line in the release's own hashes.sha256 and RULEBOOK PC-17's recorded value (sweeps/OFFLINE_ADD_LIST_AND_WHEELHOUSE_CHECK_2026-12-22.md row 11); a reviewer should re-hash"
+    },
+    "uv_win": {
+      "name": "uv (Windows x64)", "version": "0.11.32", "winget_id": "", "licence": "MIT OR Apache-2.0 (Astral)",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.11.32/uv-x86_64-pc-windows-msvc.zip", "file_name": "uv-x86_64-pc-windows-msvc.zip",
+      "sha256": "acfde570451cfdb8689fa159a138ee805ba4e241c466432750302c86254b0984", "bytes": 25726255,
+      "measured": "downloaded 12/22 about 4 AM CT: sha256 and bytes measured here and equal the uv-x86_64-pc-windows-msvc.zip.sha256 file the uv release publishes"
+    },
+    "uv_linux": {
+      "name": "uv (Linux x86_64)", "version": "0.11.32", "winget_id": "", "licence": "MIT OR Apache-2.0 (Astral)",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.11.32/uv-x86_64-unknown-linux-gnu.tar.gz", "file_name": "uv-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "aab924fd522efd06f1c5f3b93a243864fc453132c94b2dc49f1371b528a4b967", "bytes": 26296576,
+      "measured": "downloaded 12/22 about 4 AM CT: sha256 and bytes measured here and equal the uv-x86_64-unknown-linux-gnu.tar.gz.sha256 file the uv release publishes"
+    },
+    "uv_linux_aarch64": {
+      "name": "uv (Linux aarch64)", "version": "0.11.32", "winget_id": "", "licence": "MIT OR Apache-2.0 (Astral)",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.11.32/uv-aarch64-unknown-linux-gnu.tar.gz", "file_name": "uv-aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "4d4fa08d95b06642e5800df6a22bd71455f23f988269e18da2847971d8c0bf31", "bytes": 24555223,
+      "measured": "downloaded 12/22 about 4 AM CT: sha256 and bytes measured here and equal the uv-aarch64-unknown-linux-gnu.tar.gz.sha256 file the uv release publishes"
     }
   }
 }
