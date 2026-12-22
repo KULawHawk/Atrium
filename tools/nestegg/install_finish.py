@@ -45,13 +45,20 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 WIN = os.name == "nt"
-SMOKE_TIMEOUT_S = 900  # hang guard only (RUN-3): a first Qt start on a cold disk can take minutes
+# RUN-3 hang guard: SMOKE_TIMEOUT_S is the QUIET period, not a whole-run clock. The start-up is stopped only
+# after this long with no output and no CPU use by its process tree; a first Qt start on a cold disk that keeps
+# working is never cut. A reading that cannot be taken (None) or CPU below the floor never counts as progress,
+# so jitter cannot keep a hung start alive.
+SMOKE_TIMEOUT_S = 900
+SMOKE_MIN_CPU_FRACTION = 0.01  # of one core, over a sample window
+SMOKE_SAMPLE_S = 10.0
 INVENTORY_SCHEMA = 1
 BIN_MARK = "REM adastra-bin v1 (written by the Nestegg installer; the next install writes it again)"
 
@@ -466,6 +473,65 @@ def write_inventory(rep: Report, lay: Layout, old: dict | None, made: list[dict]
 
 
 # ---------------------------------------------------------------- 5. core start-up
+def tree_cpu_seconds(pid: int, psutil=None) -> float | None:
+    """Cumulative user+system CPU seconds of `pid` and its descendants; None when it cannot be read."""
+    if psutil is None:
+        try:
+            import psutil  # type: ignore[no-redef]
+        except ImportError:
+            return None
+    try:
+        root = psutil.Process(pid)
+        procs = [root] + root.children(recursive=True)
+    except (psutil.NoSuchProcess, psutil.ZombieProcess, psutil.AccessDenied):
+        return None
+    total = 0.0
+    for pr in procs:
+        try:
+            t = pr.cpu_times()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess, psutil.AccessDenied):
+            continue
+        total += t.user + t.system
+    return total
+
+
+def wait_with_progress_guard(proc, out_files, quiet_s: float, *, activity=None, clock=time.monotonic,
+                             sleep=time.sleep, poll_s: float = 0.5, note=None) -> bool:
+    """Wait for `proc`; return True if it ended, False if it was quiet for `quiet_s` (the caller stops it).
+    Progress = a captured output file grew, or `activity()` (cumulative CPU seconds) rose by at least
+    SMOKE_MIN_CPU_FRACTION of a core over a SMOKE_SAMPLE_S window. Without `activity` only output counts and the
+    guard is the old fixed clock in effect; the caller says so loudly."""
+    start = clock()
+    last_progress = last_note = mark_t = start
+    mark_cpu = activity() if activity else None
+    sizes = [-1] * len(out_files)
+    while proc.poll() is None:
+        now = clock()
+        for i, f in enumerate(out_files):
+            try:
+                sz = os.fstat(f.fileno()).st_size if hasattr(f, "fileno") else os.path.getsize(f)
+            except OSError:
+                continue
+            if sz != sizes[i]:
+                if sizes[i] >= 0:
+                    last_progress = now
+                sizes[i] = sz
+        if activity and now - mark_t >= SMOKE_SAMPLE_S:
+            cpu = activity()
+            if cpu is not None and mark_cpu is not None and cpu - mark_cpu >= SMOKE_MIN_CPU_FRACTION * (now - mark_t):
+                last_progress = now
+            if cpu is not None:
+                mark_cpu = cpu
+            mark_t = now
+        if now - last_progress >= quiet_s:
+            return False
+        if note and now - last_note >= quiet_s:
+            note(f"still working after {now - start:.0f}s (last progress {now - last_progress:.0f}s ago); guard extended")
+            last_note = now
+        sleep(poll_s)
+    return True
+
+
 def core_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIMEOUT_S) -> None:
     label = "core start-up"
     py = lay.env_py("workbench")
@@ -484,10 +550,27 @@ def core_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIMEO
         env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
     t0 = time.monotonic()
     try:
-        r = subprocess.run([str(py), "-I", "-m", "conclave_workbench"], capture_output=True, text=True, env=env,
-                           timeout=timeout)
-    except subprocess.TimeoutExpired:
-        rep.row("FAIL", label, f"the Workbench did not finish its one-tick start within the {timeout}s hang guard")
+        import psutil  # noqa: F401
+        have_psutil = True
+    except ImportError:
+        have_psutil = False
+        print("core start-up guard: psutil is not installed, so only output growth counts as progress and the "
+              f"guard acts like a fixed {timeout}s clock (RUN-3 wants a progress guard: install psutil)", file=sys.stderr)
+    # anonymous capture files: nothing is created by name, so nothing is left behind or has to be deleted (SEC-8)
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fo, \
+            tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fe:
+        proc = subprocess.Popen([str(py), "-I", "-m", "conclave_workbench"], stdout=fo, stderr=fe, env=env)
+        ended = wait_with_progress_guard(
+            proc, [fo, fe], float(timeout), activity=(lambda: tree_cpu_seconds(proc.pid)) if have_psutil else None,
+            note=lambda m: print(f"core start-up: {m}", file=sys.stderr))
+        if not ended:
+            proc.kill()
+            proc.wait()
+        fo.flush(); fe.flush()
+        fo.seek(0); fe.seek(0)
+        r = subprocess.CompletedProcess(proc.args, proc.returncode, fo.read(), fe.read())
+    if not ended:
+        rep.row("FAIL", label, f"the Workbench made no progress (no output, no CPU) for {timeout}s: stopped by the hang guard")
         return
     secs = time.monotonic() - t0
     if r.returncode == 0:

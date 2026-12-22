@@ -408,3 +408,97 @@ def test_a_pwsh_override_must_be_the_pinned_file(tmp_path) -> None:
     import hashlib
     m.PINNED_PWSH_SHA256 = hashlib.sha256(b"not powershell").hexdigest()
     assert m.pwsh_problem(str(exe), on_windows=True) == ""
+
+
+# ---- RUN-3: the start-up guard is progress-based (fake clock, no real waiting) ----
+class _FakeProc:
+    def __init__(self, clock, exits_at=None):
+        self.clock, self.exits_at = clock, exits_at
+
+    def poll(self):
+        return 0 if self.exits_at is not None and self.clock.t >= self.exits_at else None
+
+
+class _FakeClock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+        assert self.t < 20000, "guard never stopped: livelock"
+
+
+def _guard(m, clock, proc, activity, quiet=100.0, files=(), note=None):
+    return m.wait_with_progress_guard(proc, list(files), quiet, activity=activity, clock=clock,
+                                      sleep=clock.sleep, poll_s=1.0, note=note)
+
+
+def test_a_progressing_startup_is_never_cut_by_a_whole_run_clock() -> None:
+    m, clock = _mod(), _FakeClock()
+    notes: list[str] = []
+    assert _guard(m, clock, _FakeProc(clock, exits_at=1000.0), lambda: clock.t, note=notes.append) is True
+    assert clock.t >= 1000.0 and len(notes) >= 5  # ran 10x the quiet period, and said so each period
+
+
+def test_a_hung_startup_is_stopped_after_one_quiet_period() -> None:
+    m, clock = _mod(), _FakeClock()
+    assert _guard(m, clock, _FakeProc(clock), lambda: 5.0) is False
+    assert 100.0 <= clock.t <= 100.0 + m.SMOKE_SAMPLE_S + 1.0
+
+
+def test_work_then_stall_is_stopped_one_period_after_the_stall() -> None:
+    m, clock = _mod(), _FakeClock()
+    assert _guard(m, clock, _FakeProc(clock), lambda: min(clock.t, 300.0)) is False
+    assert 400.0 <= clock.t <= 400.0 + m.SMOKE_SAMPLE_S + 1.0
+
+
+def test_cpu_jitter_and_unreadable_cpu_never_extend_the_guard() -> None:
+    m, clock = _mod(), _FakeClock()
+    assert _guard(m, clock, _FakeProc(clock), lambda: clock.t * m.SMOKE_MIN_CPU_FRACTION / 10) is False
+    clock2 = _FakeClock()
+    assert _guard(m, clock2, _FakeProc(clock2), lambda: None) is False
+    assert clock.t < 120 and clock2.t < 120
+
+
+def test_growing_output_counts_as_progress(tmp_path) -> None:
+    m, clock = _mod(), _FakeClock()
+    f = tmp_path / "out"
+    f.write_text("x")
+    real_sleep = clock.sleep
+
+    def sleep(s):
+        real_sleep(s)
+        if clock.t < 500:
+            f.write_text("x" * int(clock.t + 2))
+
+    assert m.wait_with_progress_guard(_FakeProc(clock), [f], 100.0, activity=None, clock=clock, sleep=sleep,
+                                      poll_s=1.0) is False
+    assert 598.0 <= clock.t <= 602.0  # stopped one quiet period after the output stopped growing
+
+
+def test_tree_cpu_sums_the_tree_and_is_none_when_unreadable() -> None:
+    m = _mod()
+
+    class NoSuch(Exception):
+        pass
+
+    class FakePs:
+        NoSuchProcess = ZombieProcess = AccessDenied = NoSuch
+
+        class Process:
+            def __init__(self, pid):
+                if pid == 99:
+                    raise NoSuch()
+                self.pid = pid
+
+            def children(self, recursive=False):
+                return [FakePs.Process(2)] if self.pid == 1 else []
+
+            def cpu_times(self):
+                return type("T", (), {"user": 1.0, "system": 0.5})
+
+    assert m.tree_cpu_seconds(1, psutil=FakePs) == 3.0
+    assert m.tree_cpu_seconds(99, psutil=FakePs) is None
