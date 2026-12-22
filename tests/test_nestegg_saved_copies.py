@@ -876,3 +876,107 @@ def test_a_sha_only_entry_with_no_saved_parent_fails_but_a_covered_one_does_not(
     d["readers"]["Orphan"]["models"]["m"]["url"] = "https://example.invalid/orphan.bin"  # given a url it is saved
     p.write_text(json.dumps(d), encoding="utf-8")
     assert any(i["name"] == "orphan.bin" for i in m.model_items())
+
+
+def test_reason_boundary_and_strip_are_pinned() -> None:
+    m = _build()
+    assert not m._valid_reason(" " * 20) and not m._valid_reason("a" * 19) and not m._valid_reason("  " + "a" * 17 + "  ")
+    assert m._valid_reason("a" * 20) and m._valid_reason("  " + "a" * 20 + "  ")
+
+
+def _tar_and_wheel(tmp_path):
+    import hashlib
+    import io
+    import tarfile
+    import zipfile
+    files = {"a.bin": b"alpha", "b.bin": b"beta"}
+    tp = tmp_path / "p.tar"
+    with tarfile.open(tp, "w") as tf:
+        for n, b in files.items():
+            ti = tarfile.TarInfo(n)
+            ti.size = len(b)
+            tf.addfile(ti, io.BytesIO(b))
+    wp = tmp_path / "w.whl"
+    with zipfile.ZipFile(wp, "w") as zf:
+        for n, b in files.items():
+            zf.writestr("pkg/models/" + n, b)
+    sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    hs = {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}
+    return tp, wp, sha(tp), sha(wp), hs
+
+
+def test_prove_contained_checks_every_child_is_really_inside_its_parent(tmp_path) -> None:
+    import shutil
+    m = _build()
+    tp, wp, tsha, wsha, hs = _tar_and_wheel(tmp_path)
+    fetch = lambda url, dest: shutil.copy(tp if url.endswith(".tar") else wp, dest)
+    def item(kind, kids, psha):
+        url = "https://example.invalid/p.tar" if kind == "archive" else "https://example.invalid/w.whl"
+        return {"kind": kind, "in": "x.json", "parent": {"name": url.rsplit("/", 1)[-1], "sha256": psha, "bytes": None, "url": url}, "children": kids}
+    ok = [item("archive", dict(hs), tsha), item("wheel", dict(hs), wsha)]
+    assert m.prove_contained(ok, fetch) == []
+    bad_child = [item("archive", {**hs, "c.bin": "0" * 64}, tsha)]  # a child that is NOT inside
+    assert any("c.bin" in p and "is not inside" in p for p in m.prove_contained(bad_child, fetch))
+    bad_wheel = [item("wheel", {"c.bin": "1" * 64}, wsha)]
+    assert any("c.bin" in p for p in m.prove_contained(bad_wheel, fetch))
+    wrong_parent = [item("archive", dict(hs), "2" * 64)]  # the site sent other bytes than the pin
+    assert any("not the pin" in p for p in m.prove_contained(wrong_parent, fetch))
+    def boom(url, dest):
+        raise OSError("down")
+    assert any("could not be read" in p for p in m.prove_contained(ok, boom))  # unreadable = nothing proven, loudly
+
+
+def test_shipped_contained_entries_are_all_listed_with_a_parent() -> None:
+    items = _build().contained_items()
+    names = {i["parent"]["name"] for i in items}
+    assert "rapidocr-3.10.0-py3-none-any.whl" in names and len(items) == 5
+    assert sum(len(i["children"]) for i in items) == 15  # 12 kept_files + 3 rapidocr onnx
+
+
+def test_a_file_under_a_hub_repo_entry_that_add_hf_did_not_save_fails(tmp_path, monkeypatch) -> None:
+    """Hub repo files are saved one by one from the pinned revision (add_hf); anything else with a sha256 nested under such an
+    entry is not saved by that line and must not pass unproven."""
+    import json
+    import shutil
+    m = _build()
+    here = tmp_path / "nest"
+    here.mkdir()
+    for f in ("htrlens_models.json", "models_pinned.json", "parts.json"):
+        shutil.copy(NESTEGG / f, here / f)
+    monkeypatch.setattr(m, "HERE", here)
+    p = here / "htrlens_models.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["trocr"]["extra_note"] = {"file_name": "stray.bin", "sha256": "cd" * 32}
+    p.write_text(json.dumps(d), encoding="utf-8")
+    try:
+        m.model_items()
+        raise AssertionError("a sha256 nested under a Hub repo entry but never saved must fail")
+    except SystemExit as e:
+        assert "stray.bin" in str(e)
+
+
+def test_main_runs_the_contained_proof_and_a_problem_fails_the_models_build(monkeypatch, capsys) -> None:
+    import subprocess
+    m = _build()
+    seen = []
+    monkeypatch.setattr(m, "prove_contained", lambda items, fetch=None: seen.append(len(items)) or ["x.json: a.bin is not inside p.tar"])
+    monkeypatch.setattr(m, "release_assets", lambda repo, tag: set())
+    monkeypatch.setattr(m, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(m, "model_items", lambda: [{"sha256": "ab" * 32, "name": "one.bin", "bytes": 1, "url": "https://example.invalid/one.bin"}])
+    monkeypatch.setattr(m.urllib.request, "urlretrieve", lambda url, dest: (_ for _ in ()).throw(OSError("no network in test")))
+    rc = m.main(["--repo", "o/r", "--kind", "models"])
+    out = capsys.readouterr().out
+    assert seen == [5] and rc == 1  # the proof ran over the five shipped parents
+    assert "FAIL  contained file  x.json: a.bin is not inside p.tar" in out
+    seen.clear()
+    m.main(["--repo", "o/r", "--kind", "packages", "--dry-run"])
+    assert seen == []  # only the models build proves contents
+
+
+def test_a_parent_with_no_download_address_is_a_problem_not_a_pass(monkeypatch) -> None:
+    m = _build()
+    monkeypatch.setattr(m, "package_url", lambda fn: None)
+    item = {"kind": "wheel", "in": "x.json", "parent": {"name": "zzz-1.0-py3-none-any.whl", "sha256": "ef" * 32, "bytes": None, "url": None},
+            "children": {"a.bin": "ab" * 32}}
+    probs = m.prove_contained([item], lambda url, dest: (_ for _ in ()).throw(AssertionError("must not fetch")))
+    assert len(probs) == 1 and "no download address" in probs[0] and "zzz-1.0" in probs[0]

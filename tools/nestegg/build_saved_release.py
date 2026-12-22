@@ -17,6 +17,7 @@ Last line: SAVED-RELEASE: PASS n | FAIL n (n files)
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -63,8 +64,93 @@ def _valid_reason(r) -> bool:
     return isinstance(r, str) and len(r.strip()) >= 20
 
 
+def _model_files() -> list[tuple[Path, dict]]:
+    out = []
+    for mf in (HERE / "htrlens_models.json", HERE / "models_pinned.json"):
+        if not mf.is_file():  # a missing list would silently drop its models from the saved copy
+            raise SystemExit(f"SAVED-RELEASE: FAIL {mf.name} not found next to {Path(__file__).name}")
+        out.append((mf, json.loads(mf.read_text(encoding="utf-8"))))
+    return out
+
+
+def contained_items() -> list[dict]:
+    """Files with no download address of their own because they sit INSIDE a saved file: kept_files of a saved archive,
+    and the files a package ships (source package_bundled, named by bundled_in). Each carries its parent so the build can
+    PROVE it is inside (prove_contained), not just assume it."""
+    out = []
+    for mf, data in _model_files():
+        stack = [data]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, dict):
+                continue
+            if node.get("sha256") and node.get("url") and isinstance(node.get("kept_files"), dict):
+                out.append({"kind": "archive", "in": mf.name, "parent": {"name": node.get("file_name") or node["url"].rsplit("/", 1)[-1],
+                            "sha256": node["sha256"], "bytes": node.get("bytes"), "url": node["url"]},
+                            "children": {n: m["sha256"] for n, m in node["kept_files"].items() if isinstance(m, dict) and m.get("sha256")}})
+            elif node.get("source") == "package_bundled":
+                bi = node.get("bundled_in") or {}
+                if not (bi.get("wheel") and re.fullmatch(r"[0-9a-f]{64}", bi.get("sha256") or "")):
+                    raise SystemExit(f"SAVED-RELEASE: FAIL {mf.name}: a package_bundled group must name its wheel and the wheel's sha256 in bundled_in")
+                out.append({"kind": "wheel", "in": mf.name, "parent": {"name": bi["wheel"], "sha256": bi["sha256"], "bytes": None, "url": None},
+                            "children": {n: m["sha256"] for n, m in (node.get("files") or {}).items() if isinstance(m, dict) and m.get("sha256")}})
+            stack.extend(v for v in node.values() if isinstance(v, dict))
+    return out
+
+
+def prove_contained(items: list[dict], fetch=None) -> list[str]:
+    """Download each parent once (refused unless it is the pinned bytes), hash every file inside it, and return one problem
+    line per child whose sha256 is NOT among them. An empty list means every url-less entry really is inside a saved parent."""
+    import tarfile
+    import zipfile
+    probs = []
+    fetch = fetch or (lambda url, dest: urllib.request.urlretrieve(url, dest))
+    for it in items:
+        par = it["parent"]
+        work = Path(tempfile.mkdtemp(prefix="prove_contained_"))
+        try:
+            url = par["url"] or package_url(par["name"])
+            if not url:
+                probs.append(f"{par['name']}: no download address found, so its contents cannot be proven")
+                continue
+            dl = work / "parent"
+            fetch(url, dl)
+            got = _sc().sha256_file(dl)
+            if got != par["sha256"]:
+                probs.append(f"{par['name']}: original site sent sha256 {got}, not the pin")
+                continue
+            inside: set[str] = set()
+            if it["kind"] == "archive":
+                with tarfile.open(dl) as tf:
+                    for mem in tf:
+                        if mem.isfile():
+                            h = hashlib.sha256()
+                            fh = tf.extractfile(mem)
+                            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                                h.update(chunk)
+                            inside.add(h.hexdigest())
+            else:
+                with zipfile.ZipFile(dl) as zf:
+                    for zi in zf.infolist():
+                        if not zi.is_dir():
+                            h = hashlib.sha256()
+                            with zf.open(zi) as fh:
+                                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                                    h.update(chunk)
+                            inside.add(h.hexdigest())
+            for cname, csha in it["children"].items():
+                if csha not in inside:
+                    probs.append(f"{it['in']}: {cname} (sha256 {csha[:12]}...) is not inside {par['name']}")
+        except Exception as exc:  # unreadable parent = nothing proven
+            probs.append(f"{par['name']}: could not be read to prove its contents ({exc})")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    return probs
+
+
 def model_items() -> list[dict]:
     out: dict[str, dict] = {}
+    contained = {sha for it in contained_items() for sha in it["children"].values()}
 
     def add_hf(repo: str, rev: str, files: dict) -> None:
         for path, meta in files.items():
@@ -73,32 +159,24 @@ def model_items() -> list[dict]:
             out[meta.get("sha256") or name] = {"sha256": meta.get("sha256"), "name": name, "bytes": meta.get("bytes"),
                                                "url": f"https://huggingface.co/{repo}/resolve/{rev}/{path}"}
 
-    for mf in (HERE / "htrlens_models.json", HERE / "models_pinned.json"):
-        if not mf.is_file():  # a missing list would silently drop its models from the saved copy
-            raise SystemExit(f"SAVED-RELEASE: FAIL {mf.name} not found next to {Path(__file__).name}")
-        data = json.loads(mf.read_text(encoding="utf-8"))
-        stack = [(data, False)]  # (node, a saved copy elsewhere already covers everything under it)
+    for mf, data in _model_files():
+        stack = [data]
         while stack:  # walk nested groups (reader -> model) without caring about grouping depth
-            node, covered = stack.pop()
+            node = stack.pop()
             if not isinstance(node, dict):
                 continue
-            kids_covered = covered
             if node.get("repo_id") and node.get("revision") and isinstance(node.get("files"), dict):
                 add_hf(node["repo_id"], node["revision"], node["files"])
-                kids_covered = True  # its files are saved by the line above
             elif node.get("sha256") and node.get("url"):
                 url = node["url"]
                 out[node["sha256"]] = {"sha256": node["sha256"], "name": node.get("file_name") or url.rsplit("/", 1)[-1],
                                        "bytes": node.get("bytes"), "url": url}
-                kids_covered = True  # files kept from inside this archive travel with it
-            elif node.get("source") == "package_bundled":
-                kids_covered = True  # shipped inside a package wheel, which the packages release saves
-            elif node.get("sha256") and not covered and not _valid_reason(node.get("no_saved_copy_reason")):
+            elif node.get("sha256") and node["sha256"] not in out and node["sha256"] not in contained and not _valid_reason(node.get("no_saved_copy_reason")):
                 # never a silent gap (12/22: the Kraken model had a doi and no url, so it was skipped)
                 raise SystemExit(f"SAVED-RELEASE: FAIL {mf.name}: the entry {node.get('file_name') or node.get('doi') or node['sha256'][:12]} "
-                                 f"(sha256 {node['sha256'][:12]}...) has no url and no saved parent, so no saved copy would be made; "
-                                 "give it a url, or say why it needs none in no_saved_copy_reason (a real sentence)")
-            stack.extend((v, kids_covered) for v in node.values() if isinstance(v, dict))
+                                 f"(sha256 {node['sha256'][:12]}...) has no url and no saved parent (it is not listed inside a saved archive or package), so no saved copy "
+                                 "would be made; give it a url, or say why it needs none in no_saved_copy_reason (a real sentence)")
+            stack.extend(v for k, v in node.items() if isinstance(v, dict) and k != "bundled_in")  # bundled_in names a parent, it is not an entry
     # model wheels the installer itself fetches (parts.json "models": spaCy's en_core_web_sm), pinned there by sha256
     pf = HERE / "parts.json"
     if not pf.is_file():  # never a silent gap: the en_core_web_sm wheel would simply not be saved
@@ -237,6 +315,10 @@ def main(argv: list[str] | None = None) -> int:
         gh("release", "download", a.tag, "-R", a.repo, "-p", "INDEX.json", "-D", str(store), "--clobber")
     idx = json.loads((store / "INDEX.json").read_text()) if (store / "INDEX.json").exists() else {}
     fails = done = 0
+    if a.kind == "models":  # every url-less entry must really sit inside a saved archive or package: prove it, never assume
+        for pr in prove_contained(contained_items()):
+            fails += 1
+            print(f"FAIL  contained file  {pr}", flush=True)
     measured: dict[str, str] = {}
     by_name = {e["name"]: s for s, e in idx.items()}
     for i in items[: a.limit or None]:
