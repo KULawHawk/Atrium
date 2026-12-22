@@ -54,7 +54,7 @@
      "models": [{"step": "spoke_script", "script": "scripts/download_model.py", "expect": "models/GOT-OCR2_0/config.json"}]},
     {"name": "FormulaLens",    "repo": "Conclave", "roots": ["conclave_lens_formula[gpu]"],          "python": "3.13", "torch": "default",
      "models": [{"step": "pinned_models", "what": "pix2tex checkpoints + im2latex (models_pinned.json)"}]},
-    {"name": "HtrLens",        "repo": "Conclave", "roots": ["conclave_lens_htrlens[gpu]"],          "python": "3.12", "torch": "htrlens", "add": ["click", "scipy"],
+    {"name": "HtrLens",        "repo": "Conclave", "roots": ["conclave_lens_htrlens[gpu,runtime]"],          "python": "3.12", "torch": "htrlens", "add": ["click", "scipy"],
      "models": [{"step": "htrlens_models"}]},
     {"name": "FormFieldLens",  "repo": "Conclave", "roots": ["conclave_lens_formfield"],             "python": "3.13", "torch": "default",
      "models": [{"step": "spoke_script", "script": "scripts/download_models.py"}]},
