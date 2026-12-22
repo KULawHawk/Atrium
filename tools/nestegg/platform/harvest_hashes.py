@@ -76,6 +76,9 @@ def main():
         for ln in f.read_text(encoding="utf-8").splitlines():
             m = None if ln.lstrip().startswith("#") else re.match(r"^([A-Za-z0-9_.\-]+)==([^\s;\\]+)", ln.strip())
             if m: pins.add((norm(m[1]), m[2], py))
+    if not pins:  # no list matched: nothing was harvested, so never a PASS
+        print(f"HARVEST {x.platform}: FAIL no exact pins found in {x.lists} matching {x.glob}")
+        return 1
     skip = re.compile(x.skip or r"(?!)")
     work = sorted(p for p in pins if not skip.match(p[0]))
     with cf.ThreadPoolExecutor(16) as ex:

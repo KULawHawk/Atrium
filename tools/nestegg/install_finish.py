@@ -517,7 +517,10 @@ def doctor_reader_record(rep: Report, lay: Layout) -> None:
         return
     ok = r.installed_lens_ids()
     notok = sorted(f"{e.part} ({e.status})" for e in r.entries if e.status != "PASS")
-    rep.row("PASS", "reader record", f"valid by LensRunner's own check; {len(ok)} readers installed: {', '.join(ok) or 'none'}")
+    if ok:
+        rep.row("PASS", "reader record", f"valid by LensRunner's own check; {len(ok)} readers installed: {', '.join(ok)}")
+    else:  # a valid record that lists no installed reader proves nothing about readers: never a PASS
+        rep.row("HOLD", "reader record", "valid by LensRunner's own check, but no reader is installed, so no reader was examined")
     if notok:
         rep.row("WARN", "readers not installed", ", ".join(notok))
 
