@@ -83,7 +83,7 @@
     {"name": "reviewconsole",  "repo": "Conclave", "roots": ["conclave_infra_reviewconsole[gui,spotcheck]", "conclave_integration_locutus_rulings"], "python": "3.13"},
     {"name": "votingengine",   "repo": "Conclave", "roots": ["conclave_infra_votingengine[shape-veto]"], "python": "3.13",
      "probe_ignore": {"torch": "reached only through LensRunner, which this part never constructs (package thread 11/22)"}},
-    {"name": "documentprofiler", "repo": "Conclave", "roots": ["conclave_infra_documentprofiler[vlm]"], "python": "3.13"},
+    {"name": "documentprofiler", "repo": "Conclave", "roots": ["conclave_infra_documentprofiler[vlm]"], "python": "3.13", "test_env": {"list": "_test_env_documentprofiler_py3.13.txt", "roots": ["conclave_infra_documentprofiler[vlm]"]}},
     {"name": "babel", "repo": "Conclave", "roots": ["conclave_infra_babel"], "python": "3.13"},
     {"name": "observatory",    "repo": "Conclave", "roots": ["conclave_infra_observatory[gui]"],     "python": "3.13"},
     {"name": "vault",          "repo": "Conclave", "roots": ["conclave_infra_vault"],                "python": "3.13"},

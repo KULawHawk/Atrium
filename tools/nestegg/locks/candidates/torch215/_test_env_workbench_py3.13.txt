@@ -111,5 +111,6 @@ tqdm==4.70.1
 triton==3.9.0
 typing-extensions==4.16.0
 typing-inspection==0.4.5
+tzdata==2026.6
 urllib3==2.8.0
 xxhash==4.1.0
