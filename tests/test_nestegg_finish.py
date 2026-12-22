@@ -381,11 +381,11 @@ def test_windows_shell_uses_the_pinned_pwsh_when_the_launcher_sets_it(monkeypatc
     m = _mod()
     seen: list[list[str]] = []
 
-    def fake_run(argv, **kw):
+    def fake_run(argv, quiet_s, **kw):    # the seam moved from subprocess.run to the quiet-period runner (RUN-3)
         seen.append(list(argv))
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    monkeypatch.setattr(m, "run_with_guard", fake_run)
     monkeypatch.setenv("ADASTRA_PWSH", r"C:\tools\pwsh-7.6.11\pwsh.exe")
     m.WindowsShell()._ps("1")
     assert seen[-1][0] == r"C:\tools\pwsh-7.6.11\pwsh.exe"
@@ -678,3 +678,49 @@ def test_load_psutil_is_none_when_nowhere(tmp_path, monkeypatch) -> None:
     m = _mod()
     monkeypatch.setitem(sys.modules, "psutil", None)
     assert m.load_psutil(m.Layout(tmp_path / "nothing")) is None
+
+
+# ---- RUN-3: the PowerShell call (was 120 s) and the interpreter probe (was 60 s) are quiet periods, not wall clocks ----
+def test_run_with_guard_lets_a_slow_run_that_keeps_printing_finish_past_the_quiet_period() -> None:
+    m = _mod()
+    code = "import time,sys\nfor i in range(8):\n print('tick',flush=True); time.sleep(0.4)\nprint('done')"
+    r = m.run_with_guard([sys.executable, "-c", code], 1.5, psutil_mod=None, poll_s=0.1, say=lambda _m: None)
+    assert r.returncode == 0 and r.stdout.strip().endswith("done")     # ran ~3.2 s against a 1.5 s quiet period
+
+
+def test_run_with_guard_stops_and_kills_a_silent_hung_run_and_raises_timeoutexpired() -> None:
+    import subprocess as sp
+    m = _mod()
+    with pytest.raises(sp.TimeoutExpired):
+        m.run_with_guard([sys.executable, "-c", "import time; time.sleep(60)"], 1.0, psutil_mod=None, poll_s=0.1,
+                         say=lambda _m: None)
+
+
+def test_run_with_guard_says_so_loudly_when_psutil_is_absent(monkeypatch) -> None:
+    m = _mod()
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    said: list[str] = []
+    m.run_with_guard([sys.executable, "-c", "print(1)"], 5, poll_s=0.1, say=said.append)
+    assert any("psutil could not be loaded" in s for s in said)
+
+
+def test_the_powershell_call_and_the_interpreter_probe_use_the_quiet_period(monkeypatch, tmp_path) -> None:
+    m = _mod()
+    seen: list[tuple[list, float]] = []
+
+    def fake(argv, quiet_s, **kw):
+        seen.append((list(argv), quiet_s))
+        import subprocess as sp
+        return sp.CompletedProcess(argv, 0, "3.13.1", "")
+
+    monkeypatch.setattr(m, "run_with_guard", fake)
+    monkeypatch.setattr(m, "pwsh_problem", lambda exe: "")
+    m.WindowsShell()._ps("Write-Output 1")
+    out = m.interpreter_touchpoints({"python": "C:/py/python.exe"})
+    assert seen[0][1] == 120 and seen[1] == (["C:/py/python.exe", "--version"], 60)
+    assert out and out[0]["version"] == "3.13.1"
+
+
+def test_install_finish_no_longer_has_the_two_wall_clock_timeouts() -> None:
+    text = (NESTEGG / "install_finish.py").read_text(encoding="utf-8")
+    assert "timeout=120" not in text and "timeout=60)" not in text
