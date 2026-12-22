@@ -6,6 +6,8 @@
     "sha256": "1ed39e732b26ccdd0f14b9abd3edc66c4b04a02e3d827d7f9e96a7fe7b585b64",
     "sha256_source": "the file HtrLens loaded and fingerprinted in the GPU acceptance runs of 2026-06-07 (Conclave runs/20260607T081441Z-*, T100836Z-*, T154903Z-*)",
     "file_name": "catmus-print-fondue-large.mlmodel",
+    "url": "https://zenodo.org/records/10592716/files/catmus-print-fondue-large.mlmodel?download=1",
+    "url_source": "the Zenodo record 10.5281/zenodo.10592716 file link; without a url the saved-copy build skipped this entry, so no saved copy of the Kraken model existed (found 12/22); the build refuses any bytes whose sha256 is not the pin",
     "bytes": 22874456,
     "measured": "GitHub Windows runner 2026-11-22 (Atrium run 44991328111): name, size and sha256 match the pin",
     "license": "cc-by-4.0",
