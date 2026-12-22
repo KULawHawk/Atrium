@@ -70,3 +70,10 @@ def test_saved_release_with_no_files_is_not_a_pass(monkeypatch, capsys):
     rc = m.main(["--repo", "o/n", "--kind", "packages"])
     out = capsys.readouterr().out
     assert rc == 1 and "SAVED-RELEASE: FAIL" in out.splitlines()[-1], out
+
+
+def test_check_adastra_unreadable_disk_is_a_gap_not_an_info():
+    """Static (no PowerShell in CI here): an unreadable free-space probe must not leave NESTEGG-CHECK: PASS."""
+    text = (NEST / "Check-AdAstra.ps1").read_text(encoding="utf-8")
+    assert "catch { Row 'GAP' 'Disk space'" in text
+    assert "catch { Row 'INFO' 'Disk space'" not in text

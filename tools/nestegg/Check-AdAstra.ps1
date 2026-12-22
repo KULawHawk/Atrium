@@ -98,7 +98,7 @@ try {
     $free = [math]::Round($d.FreeSpace / 1GB, 1)
     if ($free -ge $MinFreeGB) { Row 'PASS' 'Disk space' "$free GB free on $qual (core needs about 5 GB; each model reader 1-16 GB more)" }
     else { Row 'GAP' 'Disk space' "$free GB free on $qual; at least $MinFreeGB GB recommended" }
-} catch { Row 'INFO' 'Disk space' "could not read free space for $InstallRoot" }
+} catch { Row 'GAP' 'Disk space' "could not read free space for $InstallRoot" }
 
 # --- Install folder --------------------------------------------------------------------------
 if (Test-Path -LiteralPath $InstallRoot) {
