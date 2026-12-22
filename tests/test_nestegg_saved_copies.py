@@ -312,7 +312,8 @@ def test_release_build_lists_every_pinned_program_installer() -> None:
     items = {i["name"]: i for i in m.program_items()}
     assert set(items) == {"mupdf-1.23.0-windows.zip", "python-3.13.17-amd64.exe", "python-3.12.10-amd64.exe",
                           "Git-2.56.1-64-bit.exe", "gh_2.104.0_windows_amd64.msi", "Release-25.07.0-0.zip",
-                          "VC_redist.x64.exe", "tesseract-ocr-w64-setup-5.4.0.20240606.exe"}
+                          "VC_redist.x64.exe", "tesseract-ocr-w64-setup-5.4.0.20240606.exe",
+                          "PowerShell-7.6.11-win-x64.zip"}
     mu = items["mupdf-1.23.0-windows.zip"]
     assert mu["sha256"] == "702386666f0d5a7d968102759843509c2549c1a206489add6cd284f657393ff8"
     assert mu["url"] == "https://mupdf.com/downloads/archive/mupdf-1.23.0-windows.zip"

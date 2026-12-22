@@ -140,6 +140,7 @@ def test_every_list_belongs_to_a_part() -> None:
     names |= {f"_{p['side_env']['name']}_cli_py{p['side_env']['python']}.txt" for p in PARTS["parts"] if p.get("side_env")}
     names |= {f"{p['name']}_side_py{p['spoke_side_env']['python']}.txt" for p in PARTS["parts"] if p.get("spoke_side_env")}
     names |= {p["test_env"]["list"] for p in PARTS["parts"] if p.get("test_env")}
+    names |= {f"_test_tools_py{p['python']}.txt" for p in PARTS["parts"]}  # one test-tools list per Python a part uses (3.12: HtrLens)
     for f in (LOCKS / "lists").iterdir():
         assert f.name in names, f.name
 
@@ -2707,3 +2708,52 @@ def test_the_test_run_temp_moves_off_a_volume_that_cannot_make_symlinks(monkeypa
     monkeypatch.setattr(m, "_volume_without_symlinks", lambda root: False)
     assert m.pytest_env(tmp_path / "root").get("TEMP") != want       # a volume with symlinks keeps its own temp
     assert "adastra-in11-pytest" not in m.pytest_env().get("TEMP", "")
+
+
+def _also_runs_run(tmp_path, monkeypatch, capsys, rcs: dict[str, int]):
+    import subprocess
+    m = _mod()
+    lists = tmp_path / "locks" / "lists"
+    lists.mkdir(parents=True)
+    (lists / "_te.txt").write_text("click==8.5.1\n")
+    monkeypatch.setattr(m, "LOCKS", tmp_path / "locks")
+    monkeypatch.setattr(m, "load_sums", lambda win: _sums())
+    m.CFG_LOCK.update({"lock": PARTS["lock"]})
+    repo = tmp_path / "repo"
+    for d in ("spoke", "other"):
+        (repo / d / "tests").mkdir(parents=True)
+    ran = []
+    def fake_run(cmd, log, cwd=None, env=None, isolate=False):
+        if cmd[1:3] == ["-m", "venv"]:
+            m.env_python(Path(cmd[3])).parent.mkdir(parents=True, exist_ok=True)
+            return 0
+        if "pytest" in cmd:
+            ran.append(Path(cwd).name)
+            return rcs[Path(cwd).name]
+        return 0
+    monkeypatch.setattr(m, "run", fake_run)
+    monkeypatch.setattr(m, "base_python", lambda v: ["py"])
+    monkeypatch.setattr(m, "closure", lambda r, roots: ["-e", str(r / "spoke")])
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    part = {"name": "P", "roots": ["spoke"], "python": "3.13", "test_env": {"list": "_te.txt", "roots": ["spoke"]},
+            "also_runs": {"other": "label"}}
+    (tmp_path / "envs" / "_logs").mkdir(parents=True)
+    m.own_tests(m.Report(), part, repo, Path("main_py"), tmp_path / "envs", tmp_path / "l", "done", "status")
+    return ran, capsys.readouterr().out
+
+
+def test_also_runs_suites_are_run_and_counted(tmp_path, monkeypatch, capsys) -> None:
+    ran, out = _also_runs_run(tmp_path, monkeypatch, capsys, {"spoke": 0, "other": 0})
+    assert ran == ["spoke", "other"]
+    assert "PASS  P" in out and "2 suites: spoke, other" in out
+
+
+def test_a_failing_first_suite_does_not_hide_the_also_runs_suite_and_the_part_fails(tmp_path, monkeypatch, capsys) -> None:
+    ran, out = _also_runs_run(tmp_path, monkeypatch, capsys, {"spoke": 1, "other": 0})
+    assert ran == ["spoke", "other"]
+    assert "FAIL  P" in out and "PASS  P" not in out
+
+
+def test_an_also_runs_suite_that_fails_fails_the_part(tmp_path, monkeypatch, capsys) -> None:
+    ran, out = _also_runs_run(tmp_path, monkeypatch, capsys, {"spoke": 0, "other": 2})
+    assert "FAIL  P" in out and "failing: other" in out and "PASS  P" not in out

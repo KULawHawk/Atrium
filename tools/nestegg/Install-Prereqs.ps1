@@ -179,8 +179,27 @@ function Find-VC {
 # --- One part: detect, install through winget if missing, detect again -------------------------
 # Every install is pinned to one measured version (--version). A program with no measured version
 # yet is FAIL "not locked" when it would have to be installed, and is never installed unpinned.
-function Ensure([string]$Name, [scriptblock]$Find, [string]$WingetId, [string]$Version, [string[]]$Extra, [string]$Note, [string]$Key) {
+# $HavePattern (optional): a regex that the text $Find returned must match, with {V} standing for the escaped pinned $Version. A present
+# program at another version is NOT a PASS: it is a WARN row naming both versions, the program is left as it is (the Tesseract rule:
+# changing it is the person's step), the version found is recorded in prereqs.json, and the run goes on. $MinorPattern (optional, {M} =
+# the pinned major.minor, escaped) is the floor under that: a version that does not match it is FAIL (Python 3.13 must stay 3.13.x).
+# Without a pattern the old rule holds (any present version passes). Item 8 of the offline fix plan, 12/22/2026; the WARN-not-FAIL
+# shape is Jake's card option B for 340's real Python 3.13.12 / Git 2.55.0 (his 12/22 12:38 AM CT go-ahead).
+function Ensure([string]$Name, [scriptblock]$Find, [string]$WingetId, [string]$Version, [string[]]$Extra, [string]$Note, [string]$Key, [string]$HavePattern = '', [string]$MinorPattern = '') {
     $have = & $Find
+    if ($have -and $HavePattern -and $Version) {
+        $re = $HavePattern.Replace('{V}', [regex]::Escape($Version))
+        if ($have -notmatch $re) {
+            if ($MinorPattern) {
+                $mm = ($Version -split '\.')[0..1] -join '.'
+                if ($have -notmatch $MinorPattern.Replace('{M}', [regex]::Escape($mm))) {
+                    Row 'FAIL' $Name ("present as {0}, but the build needs {1}.x (locked to {2}); left as it is (changing it is your step)" -f $have, $mm, $Version); return
+                }
+            }
+            Row 'WARN' $Name ("present as {0}, the build is locked to {1}; kept as it is (the version found is recorded in prereqs.json)" -f $have, $Version)
+            $script:found[$Key] = $have; return
+        }
+    }
     if ($have) { Row 'PASS' $Name "already present: $have"; $script:found[$Key] = $have; return }
     if (-not $Version) { Row 'FAIL' $Name ("not locked: no measured version of winget package {0} yet, so it is not installed" -f $WingetId); return }
     if ($DryRun) { Row 'TODO' $Name ("would install winget package {0} {1} {2}" -f $WingetId, $Version, $Note); return }
@@ -339,9 +358,9 @@ if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
     # Versions: Poppler and mutool as on Jake's working PC (read 11/22/2026); the rest as found working on the GitHub
     # Windows runner 11/21-22/2026. Tesseract: see Ensure-Tesseract above. CI checks winget still offers
     # each one ('winget show --version'). '' = not measured yet, so that program is never installed by this script.
-    Ensure 'Python 3.13'      ${function:Find-Python}    'Python.Python.3.13'           '3.13.17'         @('--scope', 'user') '(per user, no Windows security box)' 'python'
-    Ensure 'Python 3.12'      ${function:Find-Python312} 'Python.Python.3.12'           '3.12.10'         @('--scope', 'user') '(per user; HtrLens, MinerU and Paddle need it)' 'python312'
-    Ensure 'Git'              ${function:Find-Git}       'Git.Git'                      '2.56.1'        @()                  '(one Windows security box)'          'git'
+    Ensure 'Python 3.13'      ${function:Find-Python}    'Python.Python.3.13'           '3.13.17'         @('--scope', 'user') '(per user, no Windows security box)' 'python' '\({V}\)$' '\({M}\.\d+\)$'
+    Ensure 'Python 3.12'      ${function:Find-Python312} 'Python.Python.3.12'           '3.12.10'         @('--scope', 'user') '(per user; HtrLens, MinerU and Paddle need it)' 'python312' '\({V}\)$' '\({M}\.\d+\)$'
+    Ensure 'Git'              ${function:Find-Git}       'Git.Git'                      '2.56.1'        @()                  '(one Windows security box)'          'git' 'version {V}(\.|\s|$)'
     Ensure 'GitHub CLI'       ${function:Find-Gh}        'GitHub.cli'                   '2.104.0'       @()                  '(one Windows security box)'          'gh'
     Ensure-Tesseract  # locked to 5.4.0.20240606 from UB Mannheim's own installer at a measured sha256 (Jake 11/22 10:45 PM)
     Ensure 'Poppler'          ${function:Find-Poppler}   'oschwartz10612.Poppler'       '25.07.0-0'     @('--scope', 'user') '(per user, no Windows security box)' 'poppler_bin'

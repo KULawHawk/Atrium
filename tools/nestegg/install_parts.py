@@ -402,15 +402,27 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
     if not dirs:
         rep.row("HOLD", name, f"{done}; {status}; it has no tests folder to measure it by")
         return
+    for extra in part.get("also_runs", {}):  # spokes with no part of their own whose suite this environment also holds
+        d = repo / extra / "tests"
+        if not d.is_dir():
+            rep.row("FAIL", name, f"{done}; {status}; also_runs names {extra}, which has no tests folder in {repo}")
+            return
+        dirs.append(d)
     own = read_list(LOCKS / "lists" / f"{name}_py{part['python']}.txt") or {}
     noqt = [] if {"pyside6", "pyqt5", "pyqt6"} & set(own) else ["-p", "no:pytest-qt"]  # pytest-qt aborts without a Qt binding
     rc = 0
-    mark = log.stat().st_size if log.is_file() else 0
+    suites = []
+    failed = []
     for d in dirs:  # from the project folder, as its own CI runs them (its pytest settings and import paths apply)
-        rc = rc or run(pytest_cmd(py, noqt), log, cwd=d.parent, env=pytest_env(envs.parent), isolate=True)
-    if rc == 0 and _all_skipped(log, mark):  # pytest exits 0 when every test skipped: nothing was shown to pass
-        rep.row("FAIL", name, f"{done}; {status}; its own tests all skipped, none passed (see {log})")
-        return
+        mark = log.stat().st_size if log.is_file() else 0
+        one = run(pytest_cmd(py, noqt), log, cwd=d.parent, env=pytest_env(envs.parent), isolate=True)  # every suite runs: one failure never hides the next
+        if one == 0 and _all_skipped(log, mark):  # pytest exits 0 when every test skipped: nothing was shown to pass
+            rep.row("FAIL", name, f"{done}; {status}; the tests of {d.parent.name} all skipped, none passed (see {log})")
+            return
+        if one:
+            failed.append(d.parent.name)
+        rc = rc or one
+        suites.append(d.parent.name)
     where = "its locked test environment" if part.get("test_env") else "this exact set"
     if part.get("test_env") and (envs / f"{name}-test" / TEST_ENV_MARK).is_file():
         if KEEP_TEST_ENV["on"]:  # asked for with --keep-test-env (Jake's rebuild launcher): the locked test env stays for the PC test kit
@@ -418,9 +430,9 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
         else:
             shutil.rmtree(envs / f"{name}-test", ignore_errors=True)  # used only for the proof; never left installed (Decision 50 A)
     if rc == 0:
-        rep.row("PASS", name, f"{done}; {status}; its own tests pass under {where}")
+        rep.row("PASS", name, f"{done}; {status}; its own tests pass under {where}" + (f" ({len(suites)} suites: {', '.join(suites)})" if len(suites) > 1 else ""))
     else:
-        rep.row("FAIL", name, f"{done}; its own tests fail under {where} (exit {rc}, see {log})")
+        rep.row("FAIL", name, f"{done}; its own tests fail under {where} (exit {rc}; failing: {', '.join(failed)}; see {log})")
 
 
 TEST_ENV_MARK = "adastra_scratch_test_env.json"  # Decision 50 A: names a scratch test folder this installer made

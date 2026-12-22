@@ -28,7 +28,9 @@ def _schema(home: str, filename: str, contract: str, tool_enum: list[str] | None
 def write_json(path: Path, doc) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(doc, indent=2) + "\n"
-    path.write_text(text, encoding="utf-8")
+    # newline="\n": the fixture stands for COMMITTED bytes, which are LF. Windows text mode would write CRLF here
+    # and the CRLF-checkout test (which turns "\n" into "\r\n" itself) would then double the CR (CP-14, 340).
+    path.write_text(text, encoding="utf-8", newline="\n")
     return hashlib.sha256(text.encode()).hexdigest()
 
 

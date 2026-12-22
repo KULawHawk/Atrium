@@ -143,10 +143,19 @@ jobs:
           $sp = python -c 'import sysconfig; print(sysconfig.get_paths()[''purelib''])'
           $mb = [math]::Round(((Get-ChildItem $sp -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB)
           Write-Host ("TIMING engines-install {0:N0} s, site-packages {1} MB" -f ((Get-Date) - $t0).TotalSeconds, $mb)
+      - name: Kraken model cache (keeps this job independent of Zenodo being up)
+        # The file is named by its pinned sha256 and re-hashed by htrlens_models.py before use; a cache hit is never
+        # trusted unchecked. On a miss the script tries the saved copies, then Zenodo (3 tries), and FAILs loudly,
+        # naming each source, if none gives the pinned bytes. The cache only fills after a verified run.
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/kraken-cache
+          key: kraken-1ed39e732b26ccdd0f14b9abd3edc66c4b04a02e3d827d7f9e96a7fe7b585b64
       - name: Measure the pinned files
         shell: pwsh
         env:
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
+          NESTEGG_KRAKEN_CACHE_DIR: ${{ runner.temp }}/kraken-cache
         run: |
           # Python writes download notes to stderr; under the runner's ErrorActionPreference=Stop
           # Windows PowerShell 5.1 turns that into a terminating NativeCommandError (run 1 of this job).
@@ -162,6 +171,7 @@ jobs:
         shell: pwsh
         env:
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
+          NESTEGG_KRAKEN_CACHE_DIR: ${{ runner.temp }}/kraken-cache
         run: |
           $ErrorActionPreference = 'Continue'
           $m = Get-Content tools\nestegg\htrlens_models.json -Raw
