@@ -1,0 +1,55 @@
+"""Pass 3 of the false-pass hunt: ci_saved_copy_install must not PASS when it took a wrong-Python file or ran nothing."""
+import importlib.util
+import sys
+from pathlib import Path
+
+NEST = Path(__file__).resolve().parents[1] / "tools" / "nestegg"
+
+
+def _mod():
+    spec = importlib.util.spec_from_file_location("ci_saved_copy_install_t", NEST / "ci_saved_copy_install.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class _IP:
+    INSTALL_ROOT = {}
+
+    def __init__(self, log_line):
+        self.log_line = log_line
+
+    def env_python(self, env):
+        return Path(sys.executable)
+
+    def locked_install(self, py, lines, lock, log):
+        log.write_text(self.log_line + "\n", encoding="utf-8")
+        return 0
+
+
+def _run(monkeypatch, tmp_path, log_line, lists):
+    m = _mod()
+    ip = _IP(log_line)
+    monkeypatch.setattr(m, "load", lambda p, n: ip)
+    monkeypatch.setattr(m, "lines_for", lambda ip_, name: [])
+    monkeypatch.setattr(m.venv, "EnvBuilder", lambda **k: type("B", (), {"create": lambda s, e: Path(e).mkdir(parents=True, exist_ok=True)})())
+    return m.install(tmp_path, tmp_path / "x.py", lists, "t")
+
+
+def test_wrong_python_file_taken_is_a_fail(monkeypatch, tmp_path, capsys):
+    other = "cp311" if sys.version_info[:2] != (3, 11) else "cp310"
+    rc = _run(monkeypatch, tmp_path, f"saved copy: numpy-1.0-{other}-{other}-win_amd64.whl", ["a"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "SAVED-COPY-INSTALL: FAIL" in out, out
+
+
+def test_no_lists_is_not_a_pass(monkeypatch, tmp_path, capsys):
+    rc = _run(monkeypatch, tmp_path, "", [])
+    out = capsys.readouterr().out
+    assert rc == 1 and "PASS" not in out.splitlines()[-1], out
+
+
+def test_control_clean_run_passes(monkeypatch, tmp_path, capsys):
+    own = f"cp{sys.version_info[0]}{sys.version_info[1]}"
+    rc = _run(monkeypatch, tmp_path, f"saved copy: numpy-1.0-{own}-{own}-win_amd64.whl", ["a"])
+    assert rc == 0 and "SAVED-COPY-INSTALL: PASS 1" in capsys.readouterr().out
