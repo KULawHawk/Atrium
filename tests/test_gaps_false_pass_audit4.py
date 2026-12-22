@@ -53,3 +53,20 @@ def test_control_clean_run_passes(monkeypatch, tmp_path, capsys):
     own = f"cp{sys.version_info[0]}{sys.version_info[1]}"
     rc = _run(monkeypatch, tmp_path, f"saved copy: numpy-1.0-{own}-{own}-win_amd64.whl", ["a"])
     assert rc == 0 and "SAVED-COPY-INSTALL: PASS 1" in capsys.readouterr().out
+
+
+def _bsr():
+    spec = importlib.util.spec_from_file_location("bsr_t", NEST / "build_saved_release.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_saved_release_with_no_files_is_not_a_pass(monkeypatch, capsys):
+    m = _bsr()
+    monkeypatch.setattr(m, "package_items", lambda: [])
+    monkeypatch.setattr(m, "release_assets", lambda repo, tag: set())
+    monkeypatch.setattr(m, "gh", lambda *a, **k: None)
+    rc = m.main(["--repo", "o/n", "--kind", "packages"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "SAVED-RELEASE: FAIL" in out.splitlines()[-1], out
