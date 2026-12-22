@@ -2,21 +2,14 @@
 # ADDED check only: loosens nothing, changes no existing gate or threshold, and is NOT a required check.
 # 1. Installs pytest and PyMuPDF from .github/requirements-ci.txt with --require-hashes (every file hash-pinned).
 # 2. Runs the whole suite. A failing test fails the job.
-# 3. Fails (does not skip) when any test skipped because PyMuPDF could not be used, so the render cases of the
-#    audit-crop kits (tools/audit_crops) can never pass by silently skipping.
+# 3. Fails (does not skip) when any test skipped because PyMuPDF or jsonschema could not be used, so the render cases
+#    of the audit-crop kits (tools/audit_crops) and the schema checks can never pass by silently skipping.
+# MANUAL ONLY (Jake's rule: no GitHub-hosted run without his word): runs only when started by hand (workflow_dispatch).
 # Cost: about 1 minute of ubuntu-latest per run; concurrency cancels stale runs.
 name: tests
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "tests/**"
-      - "src/**"
-      - "tools/audit_crops/**"
-      - "pyproject.toml"
-      - ".github/requirements-ci.*"
-      - ".github/workflows/tests.yml"
 
 concurrency:
   group: tests-${{ github.ref }}
@@ -38,9 +31,9 @@ jobs:
         run: python -m pip install --require-hashes --no-deps -r .github/requirements-ci.txt
       - name: Run tests/
         run: python -m pytest -q -rs -p no:cacheprovider | tee pytest.log
-      - name: Fail if a PyMuPDF case was skipped
+      - name: Fail if a PyMuPDF or jsonschema case was skipped
         run: |
-          if grep -i "^SKIPPED.*pymupdf" pytest.log; then
-            echo "TESTS: FAIL a PyMuPDF test case was skipped (a skip is not a pass)"; exit 1
+          if grep -iE "^SKIPPED.*(pymupdf|jsonschema)" pytest.log; then
+            echo "TESTS: FAIL a PyMuPDF or jsonschema test case was skipped (a skip is not a pass)"; exit 1
           fi
-          echo "TESTS: PASS no PyMuPDF skips"
+          echo "TESTS: PASS no PyMuPDF or jsonschema skips"
