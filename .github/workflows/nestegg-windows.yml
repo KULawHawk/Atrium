@@ -58,7 +58,11 @@ jobs:
           $f = "tools\nestegg\Install-Prereqs.ps1"
           # every pinned version must still be offered by winget; an unmeasured one prints what winget offers
           $bad = 0
-          foreach ($m in [regex]::Matches((Get-Content $f -Raw), "(?m)^\s*Ensure '[^']+'\s+\$\{function:Find-\w+\}\s+'([^']+)'\s+'([^']*)'")) {
+          $pinMatches = [regex]::Matches((Get-Content $f -Raw), "(?m)^\s*Ensure '[^']+'\s+\$\{function:Find-\w+\}\s+'([^']+)'\s+'([^']*)'")
+          $ensureCalls = [regex]::Matches((Get-Content $f -Raw), "(?m)^\s*Ensure\s").Count
+          # a call this pattern cannot read would be skipped in silence: every Ensure call must be read, and at least one
+          if ($pinMatches.Count -eq 0 -or $pinMatches.Count -ne $ensureCalls) { Write-Host "FAIL: read $($pinMatches.Count) of $ensureCalls Ensure calls in Install-Prereqs.ps1; the winget pin check would skip the rest"; exit 1 }
+          foreach ($m in $pinMatches) {
             $id = $m.Groups[1].Value; $ver = $m.Groups[2].Value
             if ($ver) {
               winget show --id $id --exact --version $ver --source winget --accept-source-agreements --disable-interactivity *> $null
