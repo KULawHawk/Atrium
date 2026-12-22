@@ -202,6 +202,9 @@ def main(argv: list[str] | None = None) -> int:
     sc = _sc()
     cfg = sc.load_config()
     items = {"packages": package_items, "models": model_items, "programs": program_items}[a.kind]()
+    if not items:  # nothing to save is not "saved": a missing or empty pin list must not read as PASS 0
+        print(f"SAVED-RELEASE: FAIL no {a.kind} files are pinned, so nothing was examined")
+        return 1
     total = sum(i["bytes"] or 0 for i in items)
     print(f"{len(items)} {a.kind} files, {total:,} bytes known", flush=True)
     if a.dry_run:
