@@ -502,3 +502,114 @@ def test_tree_cpu_sums_the_tree_and_is_none_when_unreadable() -> None:
 
     assert m.tree_cpu_seconds(1, psutil=FakePs) == 3.0
     assert m.tree_cpu_seconds(99, psutil=FakePs) is None
+
+
+# ---- review round: wiring of core_startup (kill, psutil present/absent), note cadence, first None reading ----
+class _RecProc:
+    """A fake Popen: runs for `lifetime` real seconds unless killed; records kill()/wait()."""
+
+    def __init__(self, lifetime=None):
+        import time as _t
+        self._t, self.born, self.lifetime = _t, _t.monotonic(), lifetime
+        self.killed = self.waited = 0
+        self.returncode = None
+        self.args = ["fake"]
+        self.pid = 4242
+
+    def poll(self):
+        if self.killed:
+            return -9
+        if self.lifetime is not None and self._t.monotonic() - self.born >= self.lifetime:
+            self.returncode = 0
+            return 0
+        return None
+
+    def kill(self):
+        self.killed += 1
+        self.returncode = -9
+
+    def wait(self):
+        self.waited += 1
+
+
+def _fake_install(m, tmp_path, monkeypatch, proc):
+    """core_startup against a fake layout whose Popen returns `proc`."""
+    py = tmp_path / "py"
+    py.write_text("x")
+    lay = type("L", (), {"env_py": lambda self, n: py})()
+    monkeypatch.setattr(m, "prereq_paths", lambda lay: {})
+    monkeypatch.setattr(m.subprocess, "Popen", lambda *a, **k: proc)
+    return lay
+
+
+def test_a_hung_startup_is_really_killed_and_reaped(tmp_path, monkeypatch, capsys) -> None:
+    m = _mod()
+    proc = _RecProc()
+    lay = _fake_install(m, tmp_path, monkeypatch, proc)
+    monkeypatch.setitem(sys.modules, "psutil", None)  # no psutil: only output counts, and it says so
+    rep = m.Report()
+    m.core_startup(rep, lay, False, timeout=1)
+    out = capsys.readouterr()
+    assert proc.killed == 1 and proc.waited == 1
+    assert rep.fails == 1 and "hang guard" in out.out
+    assert "psutil is not installed" in out.err and "fixed 1s clock" in out.err  # loud, never silent
+
+
+def test_with_psutil_present_a_cpu_busy_but_silent_startup_is_not_cut(tmp_path, monkeypatch, capsys) -> None:
+    import time as _t
+    m = _mod()
+    proc = _RecProc(lifetime=2.5)  # silent for 2.5 s, 2.5x the 1 s quiet period
+    lay = _fake_install(m, tmp_path, monkeypatch, proc)
+
+    class NoSuch(Exception):
+        pass
+
+    class FakePs:
+        NoSuchProcess = ZombieProcess = AccessDenied = NoSuch
+
+        class Process:
+            def __init__(self, pid):
+                pass
+
+            def children(self, recursive=False):
+                return []
+
+            def cpu_times(self):
+                return type("T", (), {"user": _t.monotonic() * 1.0, "system": 0.0})  # one busy core
+
+    monkeypatch.setitem(sys.modules, "psutil", FakePs)
+    monkeypatch.setattr(m, "SMOKE_SAMPLE_S", 0.2)
+    rep = m.Report()
+    m.core_startup(rep, lay, False, timeout=1)
+    err = capsys.readouterr().err
+    assert proc.killed == 0 and rep.fails == 0, "a start still using CPU must not be cut"
+    assert "psutil is not installed" not in err
+
+
+def test_the_note_is_once_per_quiet_period_not_every_poll() -> None:
+    m, clock = _mod(), _FakeClock()
+    notes: list[str] = []
+    assert _guard(m, clock, _FakeProc(clock, exits_at=1000.0), lambda: clock.t, note=notes.append) is True
+    assert 8 <= len(notes) <= 11  # 1000 s / 100 s quiet period, never one per 1 s poll
+
+
+def test_an_unreadable_first_cpu_reading_gives_no_credit_and_does_not_crash() -> None:
+    m, c1 = _mod(), _FakeClock()
+    seq = iter([None])
+    assert _guard(m, c1, _FakeProc(c1), lambda: next(seq, 5.0)) is False
+    assert c1.t <= 101.0  # no free credit from the unreadable first reading
+    c2, first = _FakeClock(), [True]
+
+    def rising():
+        if first[0]:
+            first[0] = False
+            return None
+        return c2.t
+
+    assert _guard(m, c2, _FakeProc(c2, exits_at=1000.0), rising) is True
+
+
+def test_tree_cpu_is_none_when_psutil_cannot_be_imported(monkeypatch) -> None:
+    m = _mod()
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    assert m.tree_cpu_seconds(1) is None

@@ -500,7 +500,8 @@ def wait_with_progress_guard(proc, out_files, quiet_s: float, *, activity=None, 
     """Wait for `proc`; return True if it ended, False if it was quiet for `quiet_s` (the caller stops it).
     Progress = a captured output file grew, or `activity()` (cumulative CPU seconds) rose by at least
     SMOKE_MIN_CPU_FRACTION of a core over a SMOKE_SAMPLE_S window. Without `activity` only output counts and the
-    guard is the old fixed clock in effect; the caller says so loudly."""
+    guard is the old fixed clock in effect; the caller says so loudly. Known limit (RUN-3, alive = extend): a process
+    that burns CPU in a busy loop without output is never stopped by this guard."""
     start = clock()
     last_progress = last_note = mark_t = start
     mark_cpu = activity() if activity else None
