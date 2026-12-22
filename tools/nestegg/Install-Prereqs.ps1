@@ -8,6 +8,11 @@
 # Everything comes through winget, which checks each download against the sha256 in its
 # signed package manifest; nothing is fetched from a URL this script makes up. mutool comes from the saved copy first
 # (Decision 174 B: the same zip, checked against the same sha256), winget at the same pin if no copy can be read.
+# Python 3.13/3.12, Git, GitHub CLI, Poppler and the VC++ runtime now do the same (offline fix plan 12/22/2026): the saved
+# copy of the pinned installer is read, its sha256 is checked against programs_pinned.json BEFORE anything is run, then
+# the vendor's installer runs (a security box, where Windows shows one, is still the person's click); if no saved copy can
+# be read at all, winget at the same pin as before. A copy whose sha256 differs is FAIL and is never run, never replaced
+# by winget behind the person's back.
 #
 # What stays the person's own step (this script only explains and waits):
 #   - every Windows security (UAC) box: Git, GitHub CLI, Tesseract and the VC++ runtime install
@@ -153,6 +158,7 @@ function Find-Poppler {
     $g = Get-Command pdftoppm -ErrorAction SilentlyContinue
     if ($g) { return (Split-Path -Parent $g.Source) }
     $roots = @('C:\poppler*', (Join-Path $env:ProgramFiles 'poppler*'),
+               (Join-Path $env:LOCALAPPDATA 'AdAstra\tools\poppler*'),
                (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\oschwartz10612.Poppler*'))
     $hit = Find-FirstFile $roots 'pdftoppm.exe'
     if ($hit) { return $hit.DirectoryName }
@@ -176,6 +182,78 @@ function Find-VC {
     return $null
 }
 
+# --- Saved copies of the pinned installers (offline fix plan 12/22/2026) ------------------------------------------------
+# One owner for each pin: programs_pinned.json (file_name, sha256), never retyped here. The kept copy lives at
+# <InstallRoot>\.adastra\kept\programs\<file_name>. Result of Install-FromSavedCopy: 'done' (installed, PASS row written),
+# 'failed' (FAIL row written, nothing further done), or 'none' (no saved copy could be read: the caller goes on to winget).
+$script:PinFile = Join-Path $PSScriptRoot 'programs_pinned.json'
+$PopplerRoot = 'poppler-25.07.0'   # the folder inside Release-25.07.0-0.zip (read from the zip itself)
+$SavedInstall = @{
+    python      = @{ Kind = 'exe'; Args = @('/quiet', 'InstallAllUsers=0', 'Include_launcher=1', 'PrependPath=0') }   # per user, python.org's documented switches
+    python312   = @{ Kind = 'exe'; Args = @('/quiet', 'InstallAllUsers=0', 'Include_launcher=1', 'PrependPath=0') }
+    git         = @{ Kind = 'exe'; Args = @('/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-') }                     # Inno Setup; Windows shows its security box
+    gh          = @{ Kind = 'msi'; Args = @('/passive', '/norestart') }                                              # msiexec with a progress bar: Windows asks for the security box itself (/qn could not ask)
+    vcredist    = @{ Kind = 'exe'; Args = @('/install', '/quiet', '/norestart') }                                    # Windows shows its security box
+    poppler_bin = @{ Kind = 'zip'; Dir = (Join-Path $env:LOCALAPPDATA 'AdAstra\tools\poppler-25.07.0-0') }
+}
+function Get-ProgramPin([string]$Key) {
+    if (-not (Test-Path -LiteralPath $script:PinFile)) { return $null }
+    try { $p = (Get-Content -LiteralPath $script:PinFile -Raw -Encoding UTF8 | ConvertFrom-Json).programs.$Key }
+    catch { return $null }
+    if ($p -and ($p.sha256 -match '^[0-9a-f]{64}$') -and $p.file_name) { return $p }
+    return $null
+}
+function Expand-ZipUnderRoot([string]$Zip, [string]$To, [string]$Root) {
+    # Same rules as Expand-MutoolZip: only entries under <Root>/, nothing may land outside $To, never overwrites a file.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $z = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        $full = [IO.Path]::GetFullPath($To).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+        foreach ($e in $z.Entries) {
+            $rel = $e.FullName -replace '\\', '/'
+            if (-not $rel.StartsWith("$Root/")) { throw "unexpected entry $($e.FullName) (not under $Root/)" }
+            $rel = $rel.Substring($Root.Length + 1)
+            if (-not $rel) { continue }
+            $dest = [IO.Path]::GetFullPath((Join-Path $To $rel))
+            if (-not $dest.StartsWith($full)) { throw "entry $($e.FullName) would land outside $To" }
+            if ($rel.EndsWith('/')) { New-Item -ItemType Directory -Force -Path $dest | Out-Null; continue }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $false)
+        }
+    } finally { $z.Dispose() }
+}
+function Install-FromSavedCopy([string]$Name, [string]$Key, [scriptblock]$Find) {
+    $pin = Get-ProgramPin $Key
+    $how = $SavedInstall[$Key]
+    if (-not $pin -or -not $how) { Say ("....  {0,-20} no pinned saved copy is listed for this program ({1}); using winget" -f $Name, $script:PinFile); return 'none' }
+    $savedFile = Join-Path $InstallRoot ".adastra\kept\programs\$($pin.file_name)"
+    if (-not (Test-Path -LiteralPath $savedFile)) {
+        $py = Get-Command py -ErrorAction SilentlyContinue
+        if (-not $py) { Say ("....  {0,-20} no saved copy at {1} and no Python yet to read the saved copies with; using winget" -f $Name, $savedFile); return 'none' }
+        Say ("....  {0,-20} looking for {1} in the saved copies (home copy, then your private release)" -f $Name, $pin.file_name)
+        & py -3.13 -I (Join-Path $PSScriptRoot 'saved_copies.py') fetch $pin.sha256 $savedFile --name $pin.file_name --root $InstallRoot 2>&1 | ForEach-Object { Say ("      " + $_) }
+        if (-not (Test-Path -LiteralPath $savedFile)) { Say ("....  {0,-20} no saved copy of {1} could be read; using winget at the same pin" -f $Name, $pin.file_name); return 'none' }
+    }
+    $got = (Get-FileHash -LiteralPath $savedFile -Algorithm SHA256).Hash.ToLower()
+    if ($got -ne $pin.sha256) { Row 'FAIL' $Name "$savedFile has sha256 $got, not the pinned $($pin.sha256); not run, left as it is"; return 'failed' }
+    $rc = 0
+    if ($how.Kind -eq 'zip') {
+        if (Test-Path -LiteralPath $how.Dir) { Row 'FAIL' $Name "$($how.Dir) already exists but the program was not found in it; left as it is"; return 'failed' }
+        $unpackDir = "$($how.Dir).unpack-$stamp"
+        try { Expand-ZipUnderRoot $savedFile $unpackDir $PopplerRoot } catch { Row 'FAIL' $Name "could not unpack $savedFile to $unpackDir`: $($_.Exception.Message) (that working folder is left as it is; the next run uses a new one)"; return 'failed' }
+        try { Rename-Item -LiteralPath $unpackDir -NewName (Split-Path -Leaf $how.Dir) -ErrorAction Stop } catch { Row 'FAIL' $Name "unpacked to $unpackDir but could not rename it to $($how.Dir)`: $($_.Exception.Message)"; return 'failed' }
+    } else {
+        Say ("....  {0,-20} running {1} (sha256 checked first; any Windows security box is yours to answer)" -f $Name, $pin.file_name)
+        if ($how.Kind -eq 'msi') { $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList (@('/i', "`"$savedFile`"") + $how.Args) -Wait -PassThru }
+        else { $proc = Start-Process -FilePath $savedFile -ArgumentList $how.Args -Wait -PassThru }
+        if ($proc) { $rc = $proc.ExitCode }
+        Refresh-Path
+    }
+    $have = & $Find
+    if ($have) { Row 'PASS' $Name "installed from the saved copy (sha256 checked first): $have"; $script:found[$Key] = $have; return 'done' }
+    Row 'FAIL' $Name ("not found after the saved installer {0} (exit code {1}). If a Windows security box was declined, run this again and choose Yes." -f $pin.file_name, $rc)
+    return 'failed'
+}
 # --- One part: detect, install through winget if missing, detect again -------------------------
 # Every install is pinned to one measured version (--version). A program with no measured version
 # yet is FAIL "not locked" when it would have to be installed, and is never installed unpinned.
@@ -185,7 +263,7 @@ function Find-VC {
 # the pinned major.minor, escaped) is the floor under that: a version that does not match it is FAIL (Python 3.13 must stay 3.13.x).
 # Without a pattern the old rule holds (any present version passes). Item 8 of the offline fix plan, 12/22/2026; the WARN-not-FAIL
 # shape is Jake's card option B for 340's real Python 3.13.12 / Git 2.55.0 (his 12/22 12:38 AM CT go-ahead).
-function Ensure([string]$Name, [scriptblock]$Find, [string]$WingetId, [string]$Version, [string[]]$Extra, [string]$Note, [string]$Key, [string]$HavePattern = '', [string]$MinorPattern = '') {
+function Ensure([string]$Name, [scriptblock]$Find, [string]$WingetId, [string]$Version, [string[]]$Extra, [string]$Note, [string]$Key, [string]$HavePattern = '', [string]$MinorPattern = '', [string]$SavedKey = '') {
     $have = & $Find
     if ($have -and $HavePattern -and $Version) {
         $re = $HavePattern.Replace('{V}', [regex]::Escape($Version))
@@ -202,7 +280,11 @@ function Ensure([string]$Name, [scriptblock]$Find, [string]$WingetId, [string]$V
     }
     if ($have) { Row 'PASS' $Name "already present: $have"; $script:found[$Key] = $have; return }
     if (-not $Version) { Row 'FAIL' $Name ("not locked: no measured version of winget package {0} yet, so it is not installed" -f $WingetId); return }
-    if ($DryRun) { Row 'TODO' $Name ("would install winget package {0} {1} {2}" -f $WingetId, $Version, $Note); return }
+    if ($DryRun) { Row 'TODO' $Name ("would install {0}winget package {1} {2} {3}" -f $(if ($SavedKey) { 'from the saved copy first (sha256 checked), else ' } else { '' }), $WingetId, $Version, $Note); return }
+    if ($SavedKey) {
+        $r = Install-FromSavedCopy $Name $SavedKey $Find
+        if ($r -ne 'none') { return }   # 'done' or 'failed': the row is written; a copy that cannot be read at all falls through to winget
+    }
     Say ("....  {0,-20} installing winget package {1} {2} {3}" -f $Name, $WingetId, $Version, $Note)
     $a = @('install', '--id', $WingetId, '--exact', '--version', $Version, '--source', 'winget') + $Extra
     if ($AssumeYes) { $a += @('--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity') }
@@ -358,14 +440,14 @@ if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
     # Versions: Poppler and mutool as on Jake's working PC (read 11/22/2026); the rest as found working on the GitHub
     # Windows runner 11/21-22/2026. Tesseract: see Ensure-Tesseract above. CI checks winget still offers
     # each one ('winget show --version'). '' = not measured yet, so that program is never installed by this script.
-    Ensure 'Python 3.13'      ${function:Find-Python}    'Python.Python.3.13'           '3.13.17'         @('--scope', 'user') '(per user, no Windows security box)' 'python' '\({V}\)$' '\({M}\.\d+\)$'
-    Ensure 'Python 3.12'      ${function:Find-Python312} 'Python.Python.3.12'           '3.12.10'         @('--scope', 'user') '(per user; HtrLens, MinerU and Paddle need it)' 'python312' '\({V}\)$' '\({M}\.\d+\)$'
-    Ensure 'Git'              ${function:Find-Git}       'Git.Git'                      '2.56.1'        @()                  '(one Windows security box)'          'git' 'version {V}(\.|\s|$)'
-    Ensure 'GitHub CLI'       ${function:Find-Gh}        'GitHub.cli'                   '2.104.0'       @()                  '(one Windows security box)'          'gh'
+    Ensure 'Python 3.13'      ${function:Find-Python}    'Python.Python.3.13'           '3.13.17'         @('--scope', 'user') '(per user, no Windows security box)' 'python' '\({V}\)$' '\({M}\.\d+\)$' 'python'
+    Ensure 'Python 3.12'      ${function:Find-Python312} 'Python.Python.3.12'           '3.12.10'         @('--scope', 'user') '(per user; HtrLens, MinerU and Paddle need it)' 'python312' '\({V}\)$' '\({M}\.\d+\)$' 'python312'
+    Ensure 'Git'              ${function:Find-Git}       'Git.Git'                      '2.56.1'        @()                  '(one Windows security box)'          'git' 'version {V}(\.|\s|$)' '' 'git'
+    Ensure 'GitHub CLI'       ${function:Find-Gh}        'GitHub.cli'                   '2.104.0'       @()                  '(one Windows security box)'          'gh' '' '' 'gh'
     Ensure-Tesseract  # locked to 5.4.0.20240606 from UB Mannheim's own installer at a measured sha256 (Jake 11/22 10:45 PM)
-    Ensure 'Poppler'          ${function:Find-Poppler}   'oschwartz10612.Poppler'       '25.07.0-0'     @('--scope', 'user') '(per user, no Windows security box)' 'poppler_bin'
+    Ensure 'Poppler'          ${function:Find-Poppler}   'oschwartz10612.Poppler'       '25.07.0-0'     @('--scope', 'user') '(per user, no Windows security box)' 'poppler_bin' '' '' 'poppler_bin'
     Ensure-Mutool  # locked to 1.23.0, from the saved copy first, winget at the same pin as the fallback (Decision 174 B)
-    Ensure 'VC++ runtime x64' ${function:Find-VC}        'Microsoft.VCRedist.2015+.x64' '14.52.37029.0' @()                  '(one Windows security box)'          'vcredist'
+    Ensure 'VC++ runtime x64' ${function:Find-VC}        'Microsoft.VCRedist.2015+.x64' '14.52.37029.0' @()                  '(one Windows security box)'          'vcredist' '' '' 'vcredist'
 }
 
 # The mutool this script chose comes first on PATH for THIS window and the install steps it starts (never a permanent
