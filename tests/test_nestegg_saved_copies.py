@@ -931,3 +931,52 @@ def test_shipped_contained_entries_are_all_listed_with_a_parent() -> None:
     names = {i["parent"]["name"] for i in items}
     assert "rapidocr-3.10.0-py3-none-any.whl" in names and len(items) == 5
     assert sum(len(i["children"]) for i in items) == 15  # 12 kept_files + 3 rapidocr onnx
+
+
+def test_a_file_under_a_hub_repo_entry_that_add_hf_did_not_save_fails(tmp_path, monkeypatch) -> None:
+    """Hub repo files are saved one by one from the pinned revision (add_hf); anything else with a sha256 nested under such an
+    entry is not saved by that line and must not pass unproven."""
+    import json
+    import shutil
+    m = _build()
+    here = tmp_path / "nest"
+    here.mkdir()
+    for f in ("htrlens_models.json", "models_pinned.json", "parts.json"):
+        shutil.copy(NESTEGG / f, here / f)
+    monkeypatch.setattr(m, "HERE", here)
+    p = here / "htrlens_models.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["trocr"]["extra_note"] = {"file_name": "stray.bin", "sha256": "cd" * 32}
+    p.write_text(json.dumps(d), encoding="utf-8")
+    try:
+        m.model_items()
+        raise AssertionError("a sha256 nested under a Hub repo entry but never saved must fail")
+    except SystemExit as e:
+        assert "stray.bin" in str(e)
+
+
+def test_main_runs_the_contained_proof_and_a_problem_fails_the_models_build(monkeypatch, capsys) -> None:
+    import subprocess
+    m = _build()
+    seen = []
+    monkeypatch.setattr(m, "prove_contained", lambda items, fetch=None: seen.append(len(items)) or ["x.json: a.bin is not inside p.tar"])
+    monkeypatch.setattr(m, "release_assets", lambda repo, tag: set())
+    monkeypatch.setattr(m, "gh", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(m, "model_items", lambda: [{"sha256": "ab" * 32, "name": "one.bin", "bytes": 1, "url": "https://example.invalid/one.bin"}])
+    monkeypatch.setattr(m.urllib.request, "urlretrieve", lambda url, dest: (_ for _ in ()).throw(OSError("no network in test")))
+    rc = m.main(["--repo", "o/r", "--kind", "models"])
+    out = capsys.readouterr().out
+    assert seen == [5] and rc == 1  # the proof ran over the five shipped parents
+    assert "FAIL  contained file  x.json: a.bin is not inside p.tar" in out
+    seen.clear()
+    m.main(["--repo", "o/r", "--kind", "packages", "--dry-run"])
+    assert seen == []  # only the models build proves contents
+
+
+def test_a_parent_with_no_download_address_is_a_problem_not_a_pass(monkeypatch) -> None:
+    m = _build()
+    monkeypatch.setattr(m, "package_url", lambda fn: None)
+    item = {"kind": "wheel", "in": "x.json", "parent": {"name": "zzz-1.0-py3-none-any.whl", "sha256": "ef" * 32, "bytes": None, "url": None},
+            "children": {"a.bin": "ab" * 32}}
+    probs = m.prove_contained([item], lambda url, dest: (_ for _ in ()).throw(AssertionError("must not fetch")))
+    assert len(probs) == 1 and "no download address" in probs[0] and "zzz-1.0" in probs[0]
