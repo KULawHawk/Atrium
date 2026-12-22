@@ -42,7 +42,9 @@ if (-not (Test-Path -LiteralPath $py -PathType Leaf)) {
     Done ("WORKBENCH-TEST-ENV: FAIL - the part passed but {0} was not kept" -f $py) 1
 }
 function Norm([string]$n) { ($n.ToLowerInvariant() -replace '[-_.]+', '-') }
-$want = @(Get-Content -LiteralPath (Join-Path (Join-Path (Join-Path $here 'locks') 'lists') $pt[0].test_env.list) | ForEach-Object { if ($_ -match '^\s*([A-Za-z0-9_.-]+)==') { Norm $Matches[1] } })
+# the names THIS machine's installer installs (Linux-only packages such as nvidia-* and triton are not installed on Windows), never the raw list
+$want = @(& py -3.13 -I (Join-Path $here 'install_parts.py') --src $Src --envs $envs --print-test-env-names $Part | ForEach-Object { Norm $_ })
+if ($LASTEXITCODE -ne 0) { Done ("WORKBENCH-TEST-ENV: FAIL - could not read the names this machine installs for {0}" -f $Part) 1 }
 $have = @(& $py -I -m pip list --format=json | ConvertFrom-Json | ForEach-Object { Norm $_.name })
 $gone = @($want | Where-Object { $have -notcontains $_ })
 if ($want.Count -eq 0 -or $gone.Count -gt 0) {

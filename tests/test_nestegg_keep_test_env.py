@@ -107,7 +107,7 @@ def test_launcher_checks_the_parts_own_locked_list_not_a_hard_coded_import() -> 
     code = PS1.read_text(encoding="ascii")
     assert "lingua" not in code and "import pytest" not in code
     assert "pip list --format=json" in code and "pip check" in code
-    assert "$pt[0].test_env.list" in code
+    assert "--print-test-env-names" in code
 
 
 def test_launcher_part_defaults_to_workbench_and_must_have_a_test_env() -> None:
@@ -125,3 +125,38 @@ def test_every_list_the_launcher_can_check_exists_and_has_pins() -> None:
     for p in parts:
         lines = (NESTEGG / "locks" / "lists" / p["test_env"]["list"]).read_text(encoding="utf-8").splitlines()
         assert any("==" in ln for ln in lines), p["name"]
+
+
+def _names(ip, win: bool) -> list[str]:
+    import io
+    import json
+    ip.WIN = win
+    cfg = json.loads((NESTEGG / "parts.json").read_text(encoding="utf-8"))
+    buf = io.StringIO()
+    assert ip.print_test_env_names(cfg, "workbench", out=buf) == 0
+    return buf.getvalue().split()
+
+
+def test_windows_names_leave_out_what_the_installer_does_not_install_there(ip) -> None:
+    """R3k on #171: the raw Linux-measured list names nvidia-* and triton, which the Windows installer never installs, so a
+    complete Workbench env on 340 would have ended FAIL 'n of 109 not installed'. The wanted names come from the installer."""
+    raw = [ln.split("==")[0] for ln in (NESTEGG / "locks" / "lists" / "_test_env_workbench_py3.13.txt").read_text(encoding="utf-8").splitlines() if "==" in ln]
+    linux_only = [n for n in raw if n.lower().startswith("nvidia") or n.lower() == "triton"]
+    assert linux_only  # the control: the list does name Linux-only packages
+    win = _names(ip, True)
+    assert len(win) < len(raw)
+    assert not [n for n in win if n.startswith("nvidia") or n == "triton"]
+    # the remainder is the list (normalised) minus exactly the filtered names
+    norm = lambda n: n.lower().replace("_", "-").replace(".", "-")
+    assert set(win) <= {norm(n) for n in raw}
+    assert {norm(n) for n in raw} - set(win) >= {norm(n) for n in linux_only}
+
+
+def test_linux_names_are_the_whole_list(ip) -> None:
+    raw = [ln for ln in (NESTEGG / "locks" / "lists" / "_test_env_workbench_py3.13.txt").read_text(encoding="utf-8").splitlines() if "==" in ln]
+    assert len(_names(ip, False)) == len(raw)
+
+
+def test_launcher_asks_the_installer_for_the_names_not_the_raw_list() -> None:
+    code = PS1.read_text(encoding="ascii")
+    assert "--print-test-env-names" in code and "locks\\lists" not in code and "test_env.list" not in code

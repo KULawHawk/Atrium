@@ -1914,6 +1914,30 @@ def _volume_without_symlinks(root: Path) -> bool:
     return fetch_code.needs_safe_directory(root)
 
 
+def print_test_env_names(cfg: dict, part_name: str, out=None) -> int:
+    """The names the installer installs in a part's locked test environment ON THIS MACHINE: the list passed through the
+    same platform filtering (Linux-only packages dropped on Windows, Windows extras added) and the same hash check. Used
+    by the test-env launcher to say whether the kept environment is complete; a raw list would name Linux-only packages."""
+    out = out or sys.stdout
+    part = next((p for p in cfg["parts"] if p["name"] == part_name and p.get("test_env")), None)
+    if part is None:
+        print(f"{part_name} is not a part with a locked test environment", file=sys.stderr)
+        return 1
+    CFG_LOCK.update(cfg)
+    pins = read_list(LOCKS / "lists" / part["test_env"]["list"])
+    if pins is None:
+        print(f"no list {part['test_env']['list']}", file=sys.stderr)
+        return 1
+    lines, probs = lock_reqs(pins, cfg, WIN, load_sums(WIN))
+    if probs:
+        print("; ".join(probs), file=sys.stderr)
+        return 1
+    for ln in lines:
+        if not ln.startswith("--"):
+            print(_norm(ln.split("==")[0]), file=out)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, required=True)
@@ -1921,11 +1945,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", type=Path, default=None, help="install root for learning folders (default: the folder above --envs)")
     ap.add_argument("--only", default="")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--print-test-env-names", metavar="PART", default="",
+                    help="print the package names this machine's installer would install in PART's locked test environment, one per line, and stop (nothing is installed)")
     ap.add_argument("--keep-test-env", action="store_true",
                     help="leave the part's locked test environment in place after its tests (default: removed, Decision 50 A)")
     a = ap.parse_args(argv)
     KEEP_TEST_ENV["on"] = a.keep_test_env
     cfg = json.loads((HERE / "parts.json").read_text(encoding="utf-8"))
+    if a.print_test_env_names:
+        return print_test_env_names(cfg, a.print_test_env_names)
     only = {s.strip() for s in a.only.split(",") if s.strip()}
     parts = [p for p in cfg["parts"] if not only or p["name"] in only]
     unknown = only - {p["name"] for p in cfg["parts"]}
