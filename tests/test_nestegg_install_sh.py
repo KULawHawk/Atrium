@@ -36,7 +36,9 @@ def _stub(name: str, flag: str | None = None, line: str | None = None, rc: int =
     flag = FLAGS.get(name, "--version") if flag is None else flag
     line = f"{name} version 1.2.3" if line is None else line
     redir = " >&2" if to_stderr else ""
-    return f'#!/bin/sh\nif [ "$1" = "{flag}" ]; then echo "{line}"{redir}; exit {rc}; fi\necho "{name}: usage" >&2\nexit 2\n'
+    # a quoted heredoc: the line may hold backticks and quotes (an error message does) without the shell reading them
+    return (f'#!/bin/sh\nif [ "$1" = "{flag}" ]; then\ncat <<\'STUB_EOF\'{redir}\n{line}\nSTUB_EOF\nexit {rc}\nfi\n'
+            f'echo "{name}: usage" >&2\nexit 2\n')
 
 
 def _kit(tmp_path: Path, fetch_rc: int, parts_rc: int, tools=("git", "gh", "tesseract", "pdftoppm", "mutool", "python3.12")):
@@ -53,7 +55,7 @@ def _kit(tmp_path: Path, fetch_rc: int, parts_rc: int, tools=("git", "gh", "tess
         (bin_ / t).write_text(_stub(t), encoding="utf-8")  # a program that runs prints a version
         (bin_ / t).chmod(0o755)
     (bin_ / "python3.13").symlink_to(sys.executable)
-    for t in ("awk", "dirname", "uname", "head", "tr", "grep"):  # PATH is this folder only, so a program on the test machine cannot answer
+    for t in ("awk", "dirname", "uname", "head", "tr", "grep", "cat"):  # PATH is this folder only, so a program on the test machine cannot answer
         (bin_ / t).symlink_to(shutil.which(t))
     (bin_ / "df").write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\n"
                              "echo 'fake 999999999 1 524288000 1% /'\n", encoding="utf-8")  # 500 GB free
