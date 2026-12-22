@@ -139,3 +139,9 @@ def test_the_three_dev_tools_no_longer_use_a_wall_clock_timeout() -> None:
         assert "run_guarded" in text, rel
     sc = (NESTEGG / "shortcut_start_check.py").read_text(encoding="utf-8")
     assert "clock() - t0 >= wait_s" not in sc and "QuietGuard" in sc
+
+
+def test_workbench_harness_probes_use_the_quiet_period_not_a_wall_clock() -> None:
+    text = (NESTEGG / "workbench_harness.py").read_text(encoding="utf-8")
+    assert "timeout=300" not in text and "timeout=600" not in text
+    assert text.count("run_guarded(") == 2
