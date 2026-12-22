@@ -166,6 +166,9 @@ def main() -> int:
     ap.add_argument("--tag", default="run", help="names this run's logs (the installer appends to its log)")
     a = ap.parse_args()
     lists = [x for x in a.lists.split(",") if x]
+    if not lists:  # no lists named means nothing is installed or proved; that must never print PASS
+        print("SAVED-COPY-INSTALL: REFUSED (--lists names no list, so nothing would be checked)", file=sys.stderr)
+        return 2
     return home(a.root, lists) if a.mode == "home" else install(a.root, a.installer, lists, a.tag)
 
 
