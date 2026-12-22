@@ -78,6 +78,10 @@ def main():
             if m: pins.add((norm(m[1]), m[2], py))
     skip = re.compile(x.skip or r"(?!)")
     work = sorted(p for p in pins if not skip.match(p[0]))
+    if not work:  # nothing examined is never a PASS, and must never overwrite an existing hash list with an empty one
+        print(f"HARVEST {x.platform}: FAIL no exact pins found by --glob {x.glob!r} in {x.lists} "
+              f"({len(pins)} read, {len(pins) - len(work)} skipped); nothing written")
+        return 1
     with cf.ThreadPoolExecutor(16) as ex:
         res = list(ex.map(lambda p: (p, pick(*p, x.platform, maxg)), work))
     out = Path(x.out); out.mkdir(parents=True, exist_ok=True)
