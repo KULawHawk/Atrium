@@ -413,7 +413,10 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
         return
     where = "its locked test environment" if part.get("test_env") else "this exact set"
     if part.get("test_env") and (envs / f"{name}-test" / TEST_ENV_MARK).is_file():
-        shutil.rmtree(envs / f"{name}-test", ignore_errors=True)  # used only for the proof; never left installed (Decision 50 A)
+        if KEEP_TEST_ENV["on"]:  # asked for with --keep-test-env (Jake's rebuild launcher): the locked test env stays for the PC test kit
+            rep.row("INFO", name, f"its locked test environment is kept at {envs / f'{name}-test'} (--keep-test-env); nothing else is kept or removed")
+        else:
+            shutil.rmtree(envs / f"{name}-test", ignore_errors=True)  # used only for the proof; never left installed (Decision 50 A)
     if rc == 0:
         rep.row("PASS", name, f"{done}; {status}; its own tests pass under {where}")
     else:
@@ -421,6 +424,7 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
 
 
 TEST_ENV_MARK = "adastra_scratch_test_env.json"  # Decision 50 A: names a scratch test folder this installer made
+KEEP_TEST_ENV = {"on": False}  # --keep-test-env: skip ONLY the removal of the scratch test folder this run made (default: removed, Decision 50 A)
 
 
 def _test_env(rep: Report, part: dict, repo: Path, envs: Path, log: Path, done: str, status: str) -> Path | None:
@@ -1917,7 +1921,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", type=Path, default=None, help="install root for learning folders (default: the folder above --envs)")
     ap.add_argument("--only", default="")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--keep-test-env", action="store_true",
+                    help="leave the part's locked test environment in place after its tests (default: removed, Decision 50 A)")
     a = ap.parse_args(argv)
+    KEEP_TEST_ENV["on"] = a.keep_test_env
     cfg = json.loads((HERE / "parts.json").read_text(encoding="utf-8"))
     only = {s.strip() for s in a.only.split(",") if s.strip()}
     parts = [p for p in cfg["parts"] if not only or p["name"] in only]

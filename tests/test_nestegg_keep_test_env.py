@@ -1,0 +1,101 @@
+"""--keep-test-env and the 'Rebuild Workbench Test Env' launcher (Jake's go-ahead 12/22).
+
+Default behaviour stays Decision 50 A: the scratch test folder an install made is removed after the proof. Only the
+switch skips that one removal; a folder the installer did not make is never touched either way.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+NESTEGG = Path(__file__).resolve().parents[1] / "tools" / "nestegg"
+CMD = NESTEGG / "Rebuild Workbench Test Env.cmd"
+PS1 = NESTEGG / "Rebuild-WorkbenchTestEnv.ps1"
+
+
+@pytest.fixture()
+def ip():
+    spec = importlib.util.spec_from_file_location("install_parts_keep", NESTEGG / "install_parts.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def _run_own_tests(ip, tmp_path, monkeypatch, *, keep: bool, made_by_installer: bool = True, rc: int = 0):
+    repo, envs = tmp_path / "repo", tmp_path / "envs"
+    (repo / "conclave_infra_workbench" / "tests").mkdir(parents=True)
+    env = envs / "workbench-test"
+    env.mkdir(parents=True)
+    if made_by_installer:
+        (env / ip.TEST_ENV_MARK).write_text("{}", encoding="utf-8")
+    log = tmp_path / "log.txt"
+    log.write_text("", encoding="utf-8")
+    part = {"name": "workbench", "python": "3.13", "roots": ["conclave_infra_workbench"], "test_env": {"list": "x", "roots": []}}
+    monkeypatch.setattr(ip, "_test_env", lambda *a, **k: Path("py"))
+    monkeypatch.setattr(ip, "lock_reqs", lambda *a, **k: ([], []))
+    monkeypatch.setattr(ip, "load_sums", lambda *a, **k: {})
+    monkeypatch.setattr(ip, "locked_install", lambda *a, **k: 0)
+    monkeypatch.setattr(ip, "run", lambda *a, **k: rc)
+    monkeypatch.setattr(ip, "_all_skipped", lambda *a, **k: False)
+    monkeypatch.setattr(ip, "read_list", lambda p: {} if "_test_tools" in str(p) or "workbench" in str(p) else None)
+    ip.KEEP_TEST_ENV["on"] = keep
+    rep = ip.Report()
+    try:
+        ip.own_tests(rep, part, repo, Path("py"), envs, log, "done", "status")
+    finally:
+        ip.KEEP_TEST_ENV["on"] = False
+    return rep, env
+
+
+def test_default_removes_the_scratch_test_env_as_before(ip, tmp_path, monkeypatch) -> None:
+    rep, env = _run_own_tests(ip, tmp_path, monkeypatch, keep=False)
+    assert rep.passes == 1 and not env.exists()
+
+
+def test_keep_flag_keeps_it_and_still_reports_the_result(ip, tmp_path, monkeypatch, capsys) -> None:
+    rep, env = _run_own_tests(ip, tmp_path, monkeypatch, keep=True)
+    assert rep.passes == 1 and env.is_dir()
+    assert "kept at" in capsys.readouterr().out
+
+
+def test_keep_flag_keeps_it_when_the_tests_fail_and_says_fail(ip, tmp_path, monkeypatch) -> None:
+    rep, env = _run_own_tests(ip, tmp_path, monkeypatch, keep=True, rc=1)
+    assert rep.fails == 1 and env.is_dir()
+
+
+def test_a_folder_the_installer_did_not_make_is_never_removed(ip, tmp_path, monkeypatch) -> None:
+    _, env = _run_own_tests(ip, tmp_path, monkeypatch, keep=False, made_by_installer=False)
+    assert env.is_dir()
+
+
+def test_main_wires_the_switch_and_defaults_off() -> None:
+    src = (NESTEGG / "install_parts.py").read_text(encoding="utf-8")
+    assert '"--keep-test-env", action="store_true"' in src
+    assert 'KEEP_TEST_ENV["on"] = a.keep_test_env' in src
+    assert 'KEEP_TEST_ENV = {"on": False}' in src
+
+
+def test_the_install_never_passes_the_switch() -> None:
+    assert "--keep-test-env" not in (NESTEGG / "Install-AdAstra.ps1").read_text(encoding="ascii")
+
+
+def test_launcher_is_pinned_pwsh_ascii_crlf_and_calls_the_one_part_with_the_switch() -> None:
+    raw = CMD.read_bytes()
+    assert raw.isascii() and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
+    text = raw.decode("ascii")
+    assert "pwsh-7.6.11" in text and "Rebuild-WorkbenchTestEnv.ps1" in text and "AssumeYes" not in text
+    code = PS1.read_text(encoding="ascii")
+    assert "'--only', 'workbench', '--keep-test-env'" in code
+    assert "WORKBENCH-TEST-ENV: PASS" in code and "WORKBENCH-TEST-ENV: FAIL" in code
+    assert code.count("exit ") == 2  # Done() and the PowerShell-7 guard; every other path goes through Done
+
+
+def test_launcher_ends_on_one_verdict_and_removes_nothing() -> None:
+    code = PS1.read_text(encoding="ascii")
+    for bad in ("Remove-Item", "rmdir", "Invoke-Expression", "pip install", "winget"):
+        assert bad not in code
+    lines = [ln for ln in code.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    assert lines[-1].lstrip().startswith("Done (\"WORKBENCH-TEST-ENV: PASS")
