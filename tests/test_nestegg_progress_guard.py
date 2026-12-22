@@ -145,3 +145,57 @@ def test_workbench_harness_probes_use_the_quiet_period_not_a_wall_clock() -> Non
     text = (NESTEGG / "workbench_harness.py").read_text(encoding="utf-8")
     assert "timeout=300" not in text and "timeout=600" not in text
     assert text.count("run_guarded(") == 2
+
+
+def _gone(pid: int) -> bool:
+    import time
+
+    import psutil
+
+    for _ in range(50):
+        if not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_a_hung_process_with_a_child_has_both_killed_by_the_guard(tmp_path: Path) -> None:
+    """Real processes: the hung parent starts a child (and a grandchild) that would outlive it; all are dead after the stop."""
+    pytest.importorskip("psutil")
+    pidfile = tmp_path / "pids.txt"
+    child = (
+        "import subprocess, sys, time\n"
+        "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        f"open({str(tmp_path / 'g.txt')!r}, 'w').write(str(g.pid))\n"
+        "time.sleep(120)\n"
+    )
+    parent = (
+        "import subprocess, sys, time\n"
+        f"c = subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(c.pid))\n"
+        "time.sleep(120)\n"
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        pg.run_guarded([sys.executable, "-c", parent], 3, poll_s=0.05, say=lambda m: None)
+    child_pid = int(pidfile.read_text())
+    grandchild_pid = int((tmp_path / "g.txt").read_text())
+    assert _gone(child_pid), "the hung process's child survived the guard"
+    assert _gone(grandchild_pid), "the hung process's grandchild survived the guard"
+
+
+def test_tree_cpu_counts_the_children_not_only_the_root() -> None:
+    """The root sleeps while its child burns CPU: the tree reading must include the child (else a busy child looks hung)."""
+    psutil = pytest.importorskip("psutil")
+    import time
+
+    child = "import time; t=time.time()\nwhile time.time()-t < 60: sum(range(10000))"
+    root = subprocess.Popen([sys.executable, "-c",
+                             f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(60)"])
+    try:
+        time.sleep(2.0)
+        root_only = sum(psutil.Process(root.pid).cpu_times()[:2])
+        tree = pg.tree_cpu_seconds(root.pid)
+        assert tree is not None and tree > root_only + 0.5, (tree, root_only)
+    finally:
+        pg._kill_tree(root)
+        root.wait(timeout=30)

@@ -141,3 +141,20 @@ def test_a_silent_hung_page_is_still_a_loud_fail(tmp_path: Path, capsys, monkeyp
     rc = m.main(["--known", str(_fake(tmp_path / "old")), "--candidate", str(_fake(tmp_path / "new", "tesseract 5.5.0", body="sleep 60"))])
     out = capsys.readouterr().out
     assert rc == 1 and "no progress for 2 s (hang guard)" in out and out.strip().endswith("TESS-COMPARE: FAIL 3"), out
+
+
+def test_tesseract_runs_use_run_guard_s_as_the_quiet_period(tmp_path: Path, monkeypatch) -> None:
+    """Pin the wiring: run() hands RUN_GUARD_S (600 s) to the guard as the quiet period, not another number."""
+    from types import SimpleNamespace
+
+    m = _mod()
+    seen = {}
+
+    def fake_run_guarded(argv, quiet_s, **kw):
+        seen["quiet_s"] = quiet_s
+        return SimpleNamespace(returncode=0, stdout="x", stderr="")
+
+    monkeypatch.setattr(m, "_guard", lambda: SimpleNamespace(run_guarded=fake_run_guarded))
+    m.run(tmp_path / "tesseract", ["--version"])
+    assert m.RUN_GUARD_S == 600
+    assert seen["quiet_s"] == m.RUN_GUARD_S
