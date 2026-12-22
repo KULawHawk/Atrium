@@ -158,3 +158,22 @@ def test_a_mixed_inventory_checks_each_kind_on_its_own(inst, capsys):
     user_own.write_text("theirs", encoding="utf-8")
     Path(managed[0]["path"]).unlink()
     assert any("is missing" in r for r in _fails(_doctor_rows(m, lay, capsys)))
+
+
+def test_an_all_users_own_inventory_with_the_expected_list_emptied_or_missing_is_a_fail(inst, capsys):
+    """R3k: the zero-managed case may pass only when finish recorded which shortcuts it expected; emptied/missing/non-list is a FAIL."""
+    m, lay, settings, shell, tmp = inst
+    made, inv = _left_alone_inventory(m, lay, shell)
+    assert inv["expected_shortcuts"] and not any(t.get("managed") for t in inv["external_touchpoints"])
+    rows = _doctor_rows(m, lay, capsys)
+    assert any(r.startswith("PASS  install inventory") for r in rows) and not _fails(rows), rows   # the genuine case
+    for broken in ([], None, "x", {}):
+        inv2 = dict(inv)
+        if broken is None:
+            inv2.pop("expected_shortcuts")
+        else:
+            inv2["expected_shortcuts"] = broken
+        lay.inventory.write_text(json.dumps(inv2), encoding="utf-8")
+        rows = _doctor_rows(m, lay, capsys)
+        assert any("lists no managed touchpoints, so nothing was checked" in r for r in _fails(rows)), (broken, rows)
+        assert not any(r.startswith("PASS  install inventory") for r in rows), (broken, rows)
