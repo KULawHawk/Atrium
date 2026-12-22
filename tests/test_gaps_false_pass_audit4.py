@@ -1,5 +1,6 @@
 """Pass 3 of the false-pass hunt: ci_saved_copy_install must not PASS when it took a wrong-Python file or ran nothing."""
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -115,10 +116,38 @@ def test_own_tests_control_passed_with_some_skips_still_pass(tmp_path, monkeypat
     assert rep.passes == 1 and rep.fails == 0
 
 
-def test_check_adastra_tesseract_that_gives_no_version_is_a_gap_not_a_pass():
-    """Static (no PowerShell here): a tesseract.exe that is present but answers nothing to --version must not read PASS."""
+def _tess_branches():
     text = (NEST / "Check-AdAstra.ps1").read_text(encoding="utf-8")
     block = text.split("# --- Tesseract", 1)[1].split("function Find-FirstFile", 1)[0]
-    assert "Row 'PASS' 'Tesseract' (\"{0} ({1})\" -f $tv, $tessExe)" in block
-    assert "if ($tv) { Row 'PASS' 'Tesseract'" in block and "Row 'GAP' 'Tesseract'" in block
-    assert block.count("Try-Cmd") >= 2, "the PATH branch must read the version too"
+    exe_branch, rest = block.split("} elseif (Get-Command tesseract", 1)
+    path_branch, missing = rest.split("} else { Row 'GAP' 'Tesseract' 'not found", 1)
+    return exe_branch, path_branch, missing
+
+
+def _guarded(branch: str, pass_row: str) -> None:
+    """PASS exists only inside `if ($tv) { ... }`, and the GAP row exists only in the else of that same if."""
+    guard = "if ($tv) { " + pass_row
+    assert branch.count(guard) == 1, branch
+    assert branch.count("Row 'PASS' 'Tesseract'") == 1, "a second, unguarded PASS row"
+    after = branch.split(guard, 1)[1]
+    assert re.search(r"\}\s*\n\s*else \{ Row 'GAP' 'Tesseract'", after), "the else of the guard must be the GAP row"
+    assert branch.index(guard) > branch.index("$tv = Try-Cmd"), "the version must be read before it is tested"
+
+
+def test_tesseract_exe_branch_reads_its_own_version_and_guards_the_pass():
+    exe_branch, _, _ = _tess_branches()
+    assert "$tv = Try-Cmd $tessExe @('--version')" in exe_branch
+    _guarded(exe_branch, "Row 'PASS' 'Tesseract' (\"{0} ({1})\" -f $tv, $tessExe)")
+    assert "$tessExe is there" not in exe_branch and "is there but '--version' gave no answer" in exe_branch
+
+
+def test_tesseract_path_branch_reads_its_own_version_and_guards_the_pass():
+    _, path_branch, _ = _tess_branches()
+    assert "$tv = Try-Cmd 'tesseract' @('--version')" in path_branch
+    _guarded(path_branch, "Row 'PASS' 'Tesseract' (\"{0} (on PATH: {1})\" -f $tv, (Get-Command tesseract).Source)")
+    assert "gave no answer to '--version'" in path_branch
+
+
+def test_tesseract_not_found_stays_a_gap():
+    _, _, missing = _tess_branches()
+    assert "installer adds it" in missing
