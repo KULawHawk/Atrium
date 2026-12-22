@@ -64,9 +64,9 @@ pycparser==3.12
 pydantic==2.14.4
 pydantic-core==2.50.5
 pygments==2.21.0
-pymupdf==2.1
-pymupdf-layout==2.1
-pymupdf4llm==2.1
+pymupdf==2.2
+pymupdf-layout==2.2
+pymupdf4llm==2.2
 pypdf==7.1.1
 pypdfium2==5.15.2
 pyqtgraph==0.14.0
