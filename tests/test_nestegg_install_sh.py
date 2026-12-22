@@ -28,6 +28,19 @@ def test_static_shape() -> None:
     assert subprocess.run(["bash", "-n", str(SH)]).returncode == 0
 
 
+FLAGS = {"git": "--version", "gh": "--version", "tesseract": "--version", "pdftoppm": "-v", "mutool": "-v"}
+
+
+def _stub(name: str, flag: str | None = None, line: str | None = None, rc: int = 0, to_stderr: bool = False) -> str:
+    """A program that answers only its own version flag with its own version line (pdftoppm and mutool print to stderr)."""
+    flag = FLAGS.get(name, "--version") if flag is None else flag
+    line = f"{name} version 1.2.3" if line is None else line
+    redir = " >&2" if to_stderr else ""
+    # a quoted heredoc: the line may hold backticks and quotes (an error message does) without the shell reading them
+    return (f'#!/bin/sh\nif [ "$1" = "{flag}" ]; then\ncat <<\'STUB_EOF\'{redir}\n{line}\nSTUB_EOF\nexit {rc}\nfi\n'
+            f'echo "{name}: usage" >&2\nexit 2\n')
+
+
 def _kit(tmp_path: Path, fetch_rc: int, parts_rc: int, tools=("git", "gh", "tesseract", "pdftoppm", "mutool", "python3.12")):
     kit = tmp_path / "kit"
     kit.mkdir(parents=True)
@@ -39,10 +52,10 @@ def _kit(tmp_path: Path, fetch_rc: int, parts_rc: int, tools=("git", "gh", "tess
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     for t in tools:
-        (bin_ / t).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_ / t).write_text(_stub(t), encoding="utf-8")  # a program that runs prints a version
         (bin_ / t).chmod(0o755)
     (bin_ / "python3.13").symlink_to(sys.executable)
-    for t in ("awk", "dirname", "uname"):  # PATH is this folder only, so a program on the test machine cannot answer
+    for t in ("awk", "dirname", "uname", "head", "tr", "grep", "cat"):  # PATH is this folder only, so a program on the test machine cannot answer
         (bin_ / t).symlink_to(shutil.which(t))
     (bin_ / "df").write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\n"
                              "echo 'fake 999999999 1 524288000 1% /'\n", encoding="utf-8")  # 500 GB free
@@ -101,3 +114,49 @@ def test_an_unreadable_parts_json_fails_phase_1(tmp_path: Path) -> None:
         rc, out = _run(kit, bin_, "--src", str(src))
         assert rc == 1 and any(x.startswith("FAIL  parts.json") for x in out), (body, out)
         assert "NESTEGG-PREREQS: PASS" not in out and not any(x.startswith(("FETCH", "PARTS")) for x in out)
+
+
+def test_a_program_on_path_that_cannot_run_fails_phase_1(tmp_path: Path) -> None:
+    """Found on PATH is not working: a tesseract that dies on a missing shared library must not read PASS."""
+    kit, bin_, src = _kit(tmp_path, 0, 0)
+    (bin_ / "tesseract").write_text("#!/bin/sh\necho 'tesseract: error while loading shared libraries: libtesseract.so.5' >&2\nexit 127\n",
+                                    encoding="utf-8")
+    rc, out = _run(kit, bin_, "--src", str(src))
+    assert rc == 1 and any(x.startswith("FAIL") and "Tesseract OCR" in x for x in out), out
+    assert out[-1].startswith("NESTEGG-INSTALL: FAIL - phase 1 ended"), out
+    assert not any(x.startswith("FETCH") or x.startswith("PARTS") for x in out)
+
+
+def _phase1_row(tmp_path: Path, tool: str, label: str, script: str) -> tuple[int, list[str]]:
+    kit, bin_, src = _kit(tmp_path, 0, 0)
+    (bin_ / tool).write_text(script, encoding="utf-8")
+    rc, out = _run(kit, bin_, "--src", str(src))
+    return rc, out
+
+
+def test_an_error_with_digits_and_dots_is_not_a_version(tmp_path: Path) -> None:
+    """R2c: any digits-dot-digits text used to read as a version, so 'GLIBC_2.38 not found' printed by a dead program passed."""
+    for tool, label in (("git", "Git"), ("tesseract", "Tesseract OCR"), ("pdftoppm", "Poppler"), ("mutool", "MuPDF mutool")):
+        bad = _stub(tool, line=f"{tool}: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found", rc=0)
+        rc, out = _phase1_row(tmp_path / tool, tool, label, bad)
+        assert rc == 1 and any(x.startswith("FAIL") and label in x for x in out), (tool, out)
+
+
+def test_a_version_line_with_a_failing_exit_code_is_not_a_pass(tmp_path: Path) -> None:
+    for tool, label in (("git", "Git"), ("tesseract", "Tesseract OCR"), ("mutool", "MuPDF mutool")):
+        rc, out = _phase1_row(tmp_path / tool, tool, label, _stub(tool, rc=1))
+        assert rc == 1 and any(x.startswith("FAIL") and label in x and "exit 1" in x for x in out), (tool, out)
+
+
+def test_the_version_flags_are_pinned_and_stderr_counts(tmp_path: Path) -> None:
+    """pdftoppm and mutool print their version on stderr and answer -v; git, gh and tesseract answer --version.
+    A stub that answers only the real flag passes; one that answers the other flag does not."""
+    kit, bin_, src = _kit(tmp_path / "ok", 0, 0)
+    for t in ("pdftoppm", "mutool"):
+        (bin_ / t).write_text(_stub(t, to_stderr=True), encoding="utf-8")
+    rc, out = _run(kit, bin_, "--src", str(src))
+    assert "NESTEGG-PREREQS: PASS" in out, out
+    assert not any(x.startswith("FAIL") and ("Poppler" in x or "MuPDF" in x) for x in out), out
+    for tool, label, wrong in (("pdftoppm", "Poppler", "--version"), ("git", "Git", "-v")):
+        rc, out = _phase1_row(tmp_path / ("w" + tool), tool, label, _stub(tool, flag=wrong))
+        assert rc == 1 and any(x.startswith("FAIL") and label in x for x in out), (tool, out)
