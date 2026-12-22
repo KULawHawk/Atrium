@@ -252,8 +252,11 @@ d1db16a2d34006323a1b42c0640898da58adfbad7ec30baaa9e2b18aafc08999  pydantic_setti
 8d6100788422eb8a43710b227fde873f7684d08bf0117eb43c8ae346644b086d  pykeepass-4.2.0-py3-none-any.whl
 e78e7391d6c104f1ed150e21cfaa58016cdb50aa54406a2eecb793649ffdfdd0  pylatexenc-2.11-py2.py3-none-any.whl
 5a1a1fee36d5598013614e06eef25aaa68819d828f5401170dbcaf6f2714d1dd  pymupdf-2.1-cp311-abi3-manylinux_2_28_aarch64.whl
+c682ff3c7a3ee82364409590f970e66a208774564c6bec642c699797351824b7  pymupdf-2.2-cp311-abi3-manylinux_2_28_aarch64.whl
 2fe8bb344444c6a8ef41fd745d2d10f6da59df6e104ef20f35d51dd26914b5fb  pymupdf4llm-2.1-py3-none-any.whl
+0e453094d318c5b21cd86ff328383b217d432b8b5c22869adbea823ea2303c27  pymupdf4llm-2.2-py3-none-any.whl
 e7e00bc50ec9113d36bdbb0dd5cdafa5f4d61e22e598960fc187ee4f721f5095  pymupdf_layout-2.1-py3-none-any.whl
+098d17df7d7904fe1454a7d605539fd1d9098b876fd881b922fd9f8367245d5c  pymupdf_layout-2.2-py3-none-any.whl
 2f65978d0a0afe5588ec960c810cbb974ba1957ffbf29775d8d4e1b2d4b8984c  pyotp-2.12.1-py3-none-any.whl
 ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4  pyparsing-3.3.3-py3-none-any.whl
 33e4fb41ca352810eb4e9838aa0d82d6888a5f8bf682f43e99cce5faa666255c  pypdf-6.21.4-py3-none-any.whl
