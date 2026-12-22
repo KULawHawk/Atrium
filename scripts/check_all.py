@@ -69,11 +69,12 @@ def _have(kind: str, name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
-def _git(repo: Path, *args: str) -> str:
+def _git(repo: Path, *args: str) -> str | None:
+    """git's output, or None when git could not be run or failed (an unreadable tree must never read as a clean one)."""
     try:
         out = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True)
     except (OSError, subprocess.CalledProcessError):
-        return ""
+        return None
     return out.stdout.strip()
 
 
@@ -111,7 +112,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     root = (args.repos_root or repo.parent).resolve()
     head = _git(repo, "rev-parse", "HEAD") or "unknown"
-    dirty = "yes" if _git(repo, "status", "--porcelain") else "no"
+    status = _git(repo, "status", "--porcelain")
+    dirty = "unknown" if status is None else ("yes" if status else "no")
 
     missing_hard = [n for k, n in NEEDS[name]["hard"] if not _have(k, n)]
     missing_soft = [n for k, n in NEEDS[name]["soft"] if not _have(k, n)]
@@ -187,6 +189,8 @@ def main(argv: list[str] | None = None) -> int:
         notes.append("tests failed AND these were missing, so the failures may be caused by the missing tools; re-run on a machine that has them before trusting this FAIL: " + ", ".join(missing_hard))
     if dirty == "yes":
         notes.append("working tree has uncommitted changes; the result is not tied to the head sha")
+    elif dirty == "unknown":
+        notes.append("git could not be read here, so whether the working tree is clean is unknown; the result is not tied to the head sha")
     print()
     for n in notes:
         print(f"NOTE: {n}")
