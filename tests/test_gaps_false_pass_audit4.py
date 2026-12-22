@@ -126,7 +126,7 @@ def _tess_branches():
 
 def _guarded(branch: str, pass_row: str) -> None:
     """PASS exists only inside `if ($tv) { ... }`, and the GAP row exists only in the else of that same if."""
-    guard = "if ($tv) { " + pass_row
+    guard = "if ($tv -match '^tesseract\\s+v?\\d+\\.\\d+') { " + pass_row
     assert branch.count(guard) == 1, branch
     assert branch.count("Row 'PASS' 'Tesseract'") == 1, "a second, unguarded PASS row"
     after = branch.split(guard, 1)[1]
@@ -138,16 +138,27 @@ def test_tesseract_exe_branch_reads_its_own_version_and_guards_the_pass():
     exe_branch, _, _ = _tess_branches()
     assert "$tv = Try-Cmd $tessExe @('--version')" in exe_branch
     _guarded(exe_branch, "Row 'PASS' 'Tesseract' (\"{0} ({1})\" -f $tv, $tessExe)")
-    assert "$tessExe is there" not in exe_branch and "is there but '--version' gave no answer" in exe_branch
+    assert "$tessExe is there" not in exe_branch and "is there but '--version' did not print a tesseract version line" in exe_branch
 
 
 def test_tesseract_path_branch_reads_its_own_version_and_guards_the_pass():
     _, path_branch, _ = _tess_branches()
     assert "$tv = Try-Cmd 'tesseract' @('--version')" in path_branch
     _guarded(path_branch, "Row 'PASS' 'Tesseract' (\"{0} (on PATH: {1})\" -f $tv, (Get-Command tesseract).Source)")
-    assert "gave no answer to '--version'" in path_branch
+    assert "did not print a tesseract version line to '--version'" in path_branch
 
 
 def test_tesseract_not_found_stays_a_gap():
     _, _, missing = _tess_branches()
     assert "installer adds it" in missing
+
+
+def test_the_tesseract_version_pattern_accepts_a_real_line_and_refuses_error_text():
+    """The pattern the PS1 uses (-match, case-insensitive): a dead program that prints error text and exits 0 is not a version."""
+    text = (NEST / "Check-AdAstra.ps1").read_text(encoding="utf-8")
+    pat = re.search(r"\$tv -match '([^']+)'", text).group(1)
+    for ok in ("tesseract 5.3.3", "tesseract v5.5.0.20241111", "tesseract 5.4.0-rc1"):
+        assert re.match(pat, ok, re.I), ok
+    for bad in ("The code execution cannot proceed because libtesseract-5.dll was not found. 5.3", "error: 2.38 not found", "5.3.3", "tesseract: command failed", ""):
+        assert not re.match(pat, bad, re.I), bad
+    assert text.count("$tv -match '" + pat + "'") == 2, "both branches use the same pattern"
