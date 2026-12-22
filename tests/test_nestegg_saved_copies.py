@@ -806,3 +806,73 @@ def test_download_helper_is_defined_before_the_script_entry_point() -> None:
     """Run as a script, saved_copies.py calls main() at import time; _download must already exist by then."""
     src = (Path(__file__).resolve().parents[1] / "tools" / "nestegg" / "saved_copies.py").read_text(encoding="utf-8")
     assert src.index("def _download(") < src.index('if __name__ == "__main__":')
+
+
+def test_the_kraken_model_is_in_the_models_release() -> None:
+    """The kraken entry had a doi but no url, so the build skipped it and no saved copy existed (12/22). It is saved now."""
+    m = _build()
+    k = {i["sha256"]: i for i in m.model_items()}["1ed39e732b26ccdd0f14b9abd3edc66c4b04a02e3d827d7f9e96a7fe7b585b64"]
+    assert k["name"] == "catmus-print-fondue-large.mlmodel" and k["bytes"] == 22874456
+    assert k["url"].startswith("https://zenodo.org/records/10592716/files/")
+
+
+def test_a_model_entry_with_no_url_fails_the_build_unless_it_says_why(tmp_path, monkeypatch) -> None:
+    """12/22: the Kraken entry had a doi and no url and the build skipped it without a word."""
+    import json
+    import shutil
+    m = _build()
+    here = tmp_path / "nest"
+    here.mkdir()
+    for f in ("htrlens_models.json", "models_pinned.json", "parts.json"):
+        shutil.copy(NESTEGG / f, here / f)
+    monkeypatch.setattr(m, "HERE", here)
+    m.model_items()  # the shipped files pass
+    p = here / "htrlens_models.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    url = d["kraken"].pop("url")
+    p.write_text(json.dumps(d), encoding="utf-8")
+    try:
+        m.model_items()
+        raise AssertionError("an entry with no url must fail the build")
+    except SystemExit as e:
+        assert "catmus-print-fondue-large.mlmodel" in str(e) and "no url" in str(e)
+    for bad in ("", "   ", "x", "short reason", True, ["a long enough sentence in a list"], 5):  # not a real reason
+        d["kraken"]["no_saved_copy_reason"] = bad
+        p.write_text(json.dumps(d), encoding="utf-8")
+        try:
+            m.model_items()
+            raise AssertionError(f"reason {bad!r} must be refused")
+        except SystemExit as e:
+            assert "no url" in str(e)
+    d["kraken"]["no_saved_copy_reason"] = "held back until the licence of this copy is confirmed"
+    p.write_text(json.dumps(d), encoding="utf-8")
+    assert m.model_items()  # an explicit, real reason is accepted
+    d["kraken"].pop("no_saved_copy_reason")
+    d["kraken"]["url"] = url
+    p.write_text(json.dumps(d), encoding="utf-8")
+    assert any(i["name"] == "catmus-print-fondue-large.mlmodel" for i in m.model_items())
+
+
+def test_a_sha_only_entry_with_no_saved_parent_fails_but_a_covered_one_does_not(tmp_path, monkeypatch) -> None:
+    """Older behaviour skipped any entry with a sha256 and neither url nor doi. Covered: files inside a saved archive (url
+    parent), a Hub repo's files, a package-bundled group. Anything else must fail the build."""
+    import json
+    import shutil
+    m = _build()
+    here = tmp_path / "nest"
+    here.mkdir()
+    for f in ("htrlens_models.json", "models_pinned.json", "parts.json"):
+        shutil.copy(NESTEGG / f, here / f)
+    monkeypatch.setattr(m, "HERE", here)
+    p = here / "models_pinned.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["readers"]["Orphan"] = {"models": {"m": {"file_name": "orphan.bin", "sha256": "ab" * 32, "bytes": 5}}}
+    p.write_text(json.dumps(d), encoding="utf-8")
+    try:
+        m.model_items()
+        raise AssertionError("an orphan sha-only entry must fail the build")
+    except SystemExit as e:
+        assert "orphan.bin" in str(e) and "no saved parent" in str(e)
+    d["readers"]["Orphan"]["models"]["m"]["url"] = "https://example.invalid/orphan.bin"  # given a url it is saved
+    p.write_text(json.dumps(d), encoding="utf-8")
+    assert any(i["name"] == "orphan.bin" for i in m.model_items())
