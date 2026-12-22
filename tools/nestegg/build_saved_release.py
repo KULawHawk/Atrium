@@ -84,6 +84,10 @@ def model_items() -> list[dict]:
                 if url:
                     out[node["sha256"]] = {"sha256": node["sha256"], "name": node.get("file_name") or url.rsplit("/", 1)[-1],
                                            "bytes": node.get("bytes"), "url": url}
+                elif not node.get("no_saved_copy_reason"):  # never a silent gap (12/22: the Kraken model had a doi and no url, so it was skipped)
+                    raise SystemExit(f"SAVED-RELEASE: FAIL {mf.name}: the entry {node.get('file_name') or node.get('doi')} "
+                                     f"(sha256 {node['sha256'][:12]}...) has no url, so no saved copy would be made; give it a url, "
+                                     "or say why it needs none in no_saved_copy_reason")
             stack.extend(v for v in node.values() if isinstance(v, dict))
     # model wheels the installer itself fetches (parts.json "models": spaCy's en_core_web_sm), pinned there by sha256
     pf = HERE / "parts.json"
