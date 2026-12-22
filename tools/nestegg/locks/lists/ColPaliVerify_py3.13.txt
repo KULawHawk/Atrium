@@ -50,6 +50,7 @@ psutil==7.2.2
 pycparser==3.12
 pydantic==2.14.4
 pydantic-core==2.50.5
+pypdf==7.1.1
 pypdfium2==5.15.2
 pyyaml==6.0.4
 referencing==0.37.0
@@ -72,3 +73,4 @@ truststore==0.10.5
 typing-extensions==4.16.0
 typing-inspection==0.4.5
 urllib3==2.8.0
+xxhash==4.1.0

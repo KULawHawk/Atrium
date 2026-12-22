@@ -79,6 +79,7 @@ pydantic-core==2.50.5
 pydantic-settings==2.16.3
 pygments==2.21.0
 pylatexenc==2.11
+pypdf==7.1.1
 pypdfium2==5.11.0
 python-dateutil==4.0.0
 python-docx==1.2.0
@@ -120,3 +121,4 @@ tzdata==2026.6
 urllib3==2.8.0
 websockets==16.1.1
 xlsxwriter==3.3.2
+xxhash==4.1.0
