@@ -262,7 +262,7 @@ def test_skipped_folders_and_uncalled_adapters_are_printed(tmp_path, monkeypatch
     import subprocess
     m = _mod()
     seen = {}
-    monkeypatch.setattr(m, "scan_imports", lambda d, l, skip=(), mods=(): (seen.setdefault("skip", skip), ([], []))[1])
+    monkeypatch.setattr(m, "scan_imports", lambda d, l, skip=(), mods=(): (seen.setdefault("skip", skip), (["pkg"], []))[1])  # non-empty: an empty scan is now a FAIL
     monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "{}\n", ""))
     rep = m.Report()
     part = {"name": "P", "roots": ["."], "probe_skip": {"tools/": "runs elsewhere"}, "no_caller": ["conclave_x"]}

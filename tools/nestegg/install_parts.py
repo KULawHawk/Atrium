@@ -1037,6 +1037,9 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
         if any((d / "src" / mod.split(".")[0]).is_dir() or (d / mod.split(".")[0]).is_dir() for d in dirs):
             rep.row("INFO", f"{part['name']} not probed", f"{mod}: {why}")
     pkgs, third = scan_imports(dirs, set(local), tuple(skip), tuple(not_reached))
+    if not pkgs and not third:  # nothing found to import means nothing was examined: never a pass
+        rep.row("FAIL", f"{part['name']} load check", "no packages or outside modules were found to probe")
+        return
     ignore = {**PROBE_CFG.get("ignore", {}), **part.get("probe_ignore", {})}
     glob_ign = PROBE_CFG.get("ignore", {})
     for mod, why in sorted(ignore.items()):
