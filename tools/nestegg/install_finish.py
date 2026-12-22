@@ -564,11 +564,26 @@ def wait_with_progress_guard(proc, out_files, quiet_s: float, *, activity=None, 
     return True
 
 
+def kill_tree(proc, psutil_mod=None) -> None:
+    """Stop only the process this module started, and its descendants (psutil when it can be loaded)."""
+    if psutil_mod is not None:
+        try:
+            for child in psutil_mod.Process(proc.pid).children(recursive=True):
+                try:
+                    child.kill()
+                except psutil_mod.Error:
+                    pass
+        except Exception:  # noqa: BLE001 - the process is already gone; the parent is killed below
+            pass
+    proc.kill()
+    proc.wait()
+
+
 def run_with_guard(argv, quiet_s: float, *, env=None, psutil_mod=None, clock=time.monotonic, sleep=time.sleep,
                    poll_s: float = 0.5, popen=subprocess.Popen, say=None) -> subprocess.CompletedProcess:
     """subprocess.run(argv, capture_output=True, text=True, timeout=quiet_s) with `quiet_s` as a QUIET period (RUN-3):
     stopped only after that long with no output growth and no CPU progress, never by a whole-run clock. A quiet stop kills
-    the process this call started and raises subprocess.TimeoutExpired, so the callers' loud failure paths are unchanged.
+    the process this call started and its descendants and raises subprocess.TimeoutExpired, so the callers' loud failure paths are unchanged.
     Capture is anonymous (nothing created by name, nothing to delete, SEC-8). Without psutil it says so and only output
     counts."""
     say = say or (lambda m: print(m, file=sys.stderr))
@@ -588,8 +603,7 @@ def run_with_guard(argv, quiet_s: float, *, env=None, psutil_mod=None, clock=tim
             activity=(lambda: tree_cpu_seconds(proc.pid, psutil_mod)) if psutil_mod is not None else None,
             note=lambda m: say(f"{argv[0]}: {m}"))
         if not ended:
-            proc.kill()
-            proc.wait()
+            kill_tree(proc, psutil_mod)
             raise subprocess.TimeoutExpired(argv, quiet_s)
         fo.flush(); fe.flush()
         fo.seek(0); fe.seek(0)
