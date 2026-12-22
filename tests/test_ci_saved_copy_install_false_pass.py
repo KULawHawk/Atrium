@@ -57,3 +57,40 @@ def test_clean_install_with_own_python_file_still_passes(monkeypatch, tmp_path, 
     _fake_install(monkeypatch, tmp_path, f"saved copy: numpy-1.0-{own}-{own}-win_amd64.whl")
     rc = csi.install(tmp_path, tmp_path / "inst.py", ["demo"], "t")
     assert rc == 0, capsys.readouterr().out
+
+
+# ---- 12/22 back-check: a wrong list, root or installer must be a loud nonzero refusal, never "0 files added" / a traceback ----
+
+def _run(*args: str):
+    return subprocess.run([sys.executable, "-I", str(TOOL), *args], capture_output=True, text=True, timeout=120)
+
+
+def test_home_with_a_list_that_does_not_exist_is_refused(tmp_path):
+    r = _run("home", "--root", str(tmp_path / "AdAstra"), "--lists", "no_such_list_zz")
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "no_such_list_zz" in r.stdout + r.stderr
+    assert "HOME-COPY" not in r.stdout
+
+
+def test_home_with_a_root_whose_parent_does_not_exist_is_refused(tmp_path):
+    root = tmp_path / "missing_parent" / "AdAstra"
+    r = _run("home", "--root", str(root), "--lists", "no_such_list_zz")
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "REFUSED" in r.stderr and not root.exists()
+
+
+def test_home_may_create_its_own_root_when_the_parent_exists(tmp_path):
+    """Negative control: the CI job passes a root that does not exist yet (RUNNER_TEMP/AdAstra); that must still work."""
+    root = tmp_path / "AdAstra"
+    r = _run("home", "--root", str(root), "--lists", "no_such_list_zz")
+    assert "REFUSED" not in r.stderr  # refused for the list (above), not for the root
+
+
+def test_install_with_a_root_that_does_not_exist_is_refused(tmp_path):
+    r = _run("install", "--root", str(tmp_path / "nope"), "--lists", "workbench")
+    assert r.returncode != 0 and "REFUSED" in r.stderr, r.stdout + r.stderr
+
+
+def test_install_with_a_missing_installer_is_a_named_refusal_not_a_traceback(tmp_path):
+    r = _run("install", "--root", str(tmp_path), "--installer", str(tmp_path / "none.py"), "--lists", "workbench")
+    assert r.returncode != 0 and "REFUSED" in r.stderr and "Traceback" not in r.stderr, r.stdout + r.stderr

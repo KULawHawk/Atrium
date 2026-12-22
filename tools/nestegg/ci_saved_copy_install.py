@@ -47,7 +47,9 @@ def lines_for(ip, list_name: str) -> list[str]:
         lines, probs = ip.part_lock(part, cfg, Path("."), ip.WIN, False, sums)
     else:
         pins = ip.read_list(ip.LOCKS / "lists" / f"{list_name}_py3.13.txt")
-        lines, probs = ip.lock_reqs(pins or {}, cfg, ip.WIN, sums)
+        if pins is None:  # a name that is neither a part nor a list file must never read as "nothing to do"
+            raise SystemExit(f"{list_name}: no such part in parts.json and no lists/{list_name}_py3.13.txt; nothing was proved")
+        lines, probs = ip.lock_reqs(pins, cfg, ip.WIN, sums)
     if probs:
         raise SystemExit(f"{list_name}: not locked: {probs}")
     return lines
@@ -168,6 +170,15 @@ def main() -> int:
     lists = [x for x in a.lists.split(",") if x]
     if not lists:  # no lists named means nothing is installed or proved; that must never print PASS
         print("SAVED-COPY-INSTALL: REFUSED (--lists names no list, so nothing would be checked)", file=sys.stderr)
+        return 2
+    if a.mode == "home" and not a.root.parent.is_dir():  # the root itself may be new (the job creates it); its parent may not
+        print(f"SAVED-COPY-INSTALL: REFUSED (--root {a.root}: its parent folder does not exist, so this looks like a wrong path)", file=sys.stderr)
+        return 2
+    if a.mode == "install" and not a.root.is_dir():  # install needs the home copy `home` built there
+        print(f"SAVED-COPY-INSTALL: REFUSED (--root {a.root} is not an existing folder; run `home` first)", file=sys.stderr)
+        return 2
+    if a.mode == "install" and not a.installer.is_file():
+        print(f"SAVED-COPY-INSTALL: REFUSED (--installer {a.installer} is not a file, so nothing can be installed)", file=sys.stderr)
         return 2
     return home(a.root, lists) if a.mode == "home" else install(a.root, a.installer, lists, a.tag)
 
