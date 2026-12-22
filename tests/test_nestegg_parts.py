@@ -2782,3 +2782,21 @@ def test_a_failing_first_suite_does_not_hide_the_also_runs_suite_and_the_part_fa
 def test_an_also_runs_suite_that_fails_fails_the_part(tmp_path, monkeypatch, capsys) -> None:
     ran, out = _also_runs_run(tmp_path, monkeypatch, capsys, {"spoke": 0, "other": 2})
     assert "FAIL  P" in out and "failing: other" in out and "PASS  P" not in out
+
+
+# ---------------------------------------------------------------- R3b IN-11 v6h B1: no key-named variable reaches a child
+def test_key_named_variables_never_reach_a_childs_environment(tmp_path, monkeypatch) -> None:
+    import sys
+    m = _mod()
+    fakes = {"ANTHROPIC_API_KEY": "x", "HF_TOKEN": "x", "RUNPOD_API_KEY": "x", "GITHUB_TOKEN": "x", "GH_TOKEN": "x", "MY_SERVICE_PASSWORD": "x"}
+    for k, v in fakes.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("ADASTRA_ORDINARY", "kept")
+    assert not (set(fakes) & set(m.pytest_env()))              # a part's tests (the live_api suites) never see one
+    assert m.pytest_env()["ADASTRA_ORDINARY"] == "kept"
+    probe = "import os,sys;sys.stdout.write(','.join(sorted(k for k in os.environ if k in %r or k=='ADASTRA_ORDINARY')))" % (sorted(fakes),)
+    for passed in (None, dict(os.environ)):                    # run() strips both the inherited and the passed environment
+        log = tmp_path / ("run_%s.log" % (passed is None))
+        assert m.run([sys.executable, "-c", probe], log, env=passed) == 0
+        assert log.read_text(encoding="utf-8").strip().endswith("ADASTRA_ORDINARY")
+    assert m.strip_key_vars({"PATH": "p", "SESSIONNAME": "s", "SSH_AUTH_SOCK": "x", "apikey": "x"}) == {"PATH": "p", "SESSIONNAME": "s"}
