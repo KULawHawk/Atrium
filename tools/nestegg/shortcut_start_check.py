@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import math
 import os
 import re
 import subprocess
@@ -92,6 +93,17 @@ class WindowsProcs:
         self.shell._ps(_PS_STOP, {"ADASTRA_PIDS": ",".join(str(int(p)) for p in pids)})
 
 
+def _wait_arg(text: str) -> float:
+    """--wait must be a finite number above zero: nan, inf or 0 would turn the hang guard off or make it fire at once."""
+    try:
+        v = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number") from None
+    if not math.isfinite(v) or v <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r} must be a finite number of seconds above zero")
+    return v
+
+
 def launcher_exe(text: str) -> str | None:
     """The program a Nestegg launcher starts: the first `start "" "<exe>"` line, else None."""
     m = _START_RE.search(text)
@@ -116,6 +128,9 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
         if not first:
             first.append(f"{what}: {why}")
 
+    if not math.isfinite(wait_s) or wait_s <= 0:
+        fail("wait", f"the hang guard must be a finite number of seconds above zero, not {wait_s!r}")
+        return first[0]
     if not (WIN if on_windows is None else on_windows):
         fail("platform", "shortcuts and their windows exist only on Windows; nothing was checked")
         return first[0]
@@ -227,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="GUI-02: the installed Workbench shortcut opens the Workbench")
     ap.add_argument("--root", type=Path, required=True)
     ap.add_argument("--which", choices=("desktop", "start"), default="desktop")
-    ap.add_argument("--wait", type=float, default=DEFAULT_WAIT_S, help="hang guard in seconds (default 90)")
+    ap.add_argument("--wait", type=_wait_arg, default=DEFAULT_WAIT_S, help="hang guard in seconds (default 90)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     lay = fin.Layout(a.root)

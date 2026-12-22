@@ -241,3 +241,44 @@ def test_the_powershell_text_takes_values_only_from_the_environment() -> None:
         assert "$env:ADASTRA_" in ps
         assert "C:\\" not in ps
     assert "-Force" in m._PS_STOP and "^[0-9]+$" in m._PS_STOP   # only integer PIDs are ever passed on
+
+
+@pytest.fixture()
+def fake_windows_main(inst, monkeypatch):
+    """main() as if on Windows, with the fake shell and a scripted process list in place of the real ones."""
+    lay, shell, *_ = inst
+    procs = FakeProcs(after_launch=WB())
+    monkeypatch.setattr(m, "WIN", True)
+    monkeypatch.setattr(m.fin, "SHELL", shell)
+    monkeypatch.setattr(m, "WindowsProcs", lambda _shell: procs)
+    return lay, procs
+
+
+def test_main_dry_run_never_prints_pass_and_starts_nothing(fake_windows_main, capsys) -> None:
+    lay, procs = fake_windows_main
+    rc = m.main(["--root", str(lay.root), "--dry-run"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "GUI-02 PASS" not in out and "DRY RUN, nothing was started" in out
+    assert not procs.launched and not procs.stopped
+
+
+def test_main_real_run_prints_the_pass_line(fake_windows_main, capsys) -> None:
+    lay, procs = fake_windows_main
+    rc = m.main(["--root", str(lay.root), "--wait", "5"])
+    out = capsys.readouterr().out
+    assert rc == 0 and out.rstrip().splitlines()[-1] == "GUI-02 PASS" and procs.stopped == [500]
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "0", "-3", "abc"])
+def test_main_rejects_a_wait_that_would_turn_the_hang_guard_off(bad, tmp_path, capsys) -> None:
+    with pytest.raises(SystemExit) as e:
+        m.main(["--root", str(tmp_path), "--wait", bad])
+    assert e.value.code == 2 and "--wait" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 0.0, -1.0])
+def test_check_itself_refuses_a_bad_wait_and_starts_nothing(inst, bad) -> None:
+    lay, shell, *_ = inst
+    procs = FakeProcs(after_launch=WB())
+    rep, problem = _run(lay, shell, procs, wait_s=bad)
+    assert problem and problem.startswith("wait:") and not procs.launched
