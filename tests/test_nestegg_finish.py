@@ -408,3 +408,273 @@ def test_a_pwsh_override_must_be_the_pinned_file(tmp_path) -> None:
     import hashlib
     m.PINNED_PWSH_SHA256 = hashlib.sha256(b"not powershell").hexdigest()
     assert m.pwsh_problem(str(exe), on_windows=True) == ""
+
+
+# ---- RUN-3: the start-up guard is progress-based (fake clock, no real waiting) ----
+class _FakeProc:
+    def __init__(self, clock, exits_at=None):
+        self.clock, self.exits_at = clock, exits_at
+
+    def poll(self):
+        return 0 if self.exits_at is not None and self.clock.t >= self.exits_at else None
+
+
+class _FakeClock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+        assert self.t < 20000, "guard never stopped: livelock"
+
+
+def _guard(m, clock, proc, activity, quiet=100.0, files=(), note=None):
+    return m.wait_with_progress_guard(proc, list(files), quiet, activity=activity, clock=clock,
+                                      sleep=clock.sleep, poll_s=1.0, note=note)
+
+
+def test_a_progressing_startup_is_never_cut_by_a_whole_run_clock() -> None:
+    m, clock = _mod(), _FakeClock()
+    notes: list[str] = []
+    assert _guard(m, clock, _FakeProc(clock, exits_at=1000.0), lambda: clock.t, note=notes.append) is True
+    assert clock.t >= 1000.0 and len(notes) >= 5  # ran 10x the quiet period, and said so each period
+
+
+def test_a_hung_startup_is_stopped_after_one_quiet_period() -> None:
+    m, clock = _mod(), _FakeClock()
+    assert _guard(m, clock, _FakeProc(clock), lambda: 5.0) is False
+    assert 100.0 <= clock.t <= 100.0 + m.SMOKE_SAMPLE_S + 1.0
+
+
+def test_work_then_stall_is_stopped_one_period_after_the_stall() -> None:
+    m, clock = _mod(), _FakeClock()
+    assert _guard(m, clock, _FakeProc(clock), lambda: min(clock.t, 300.0)) is False
+    assert 400.0 <= clock.t <= 400.0 + m.SMOKE_SAMPLE_S + 1.0
+
+
+def test_cpu_jitter_and_unreadable_cpu_never_extend_the_guard() -> None:
+    m, clock = _mod(), _FakeClock()
+    assert _guard(m, clock, _FakeProc(clock), lambda: clock.t * m.SMOKE_MIN_CPU_FRACTION / 10) is False
+    clock2 = _FakeClock()
+    assert _guard(m, clock2, _FakeProc(clock2), lambda: None) is False
+    assert clock.t < 120 and clock2.t < 120
+
+
+def test_growing_output_counts_as_progress(tmp_path) -> None:
+    m, clock = _mod(), _FakeClock()
+    f = tmp_path / "out"
+    f.write_text("x")
+    real_sleep = clock.sleep
+
+    def sleep(s):
+        real_sleep(s)
+        if clock.t < 500:
+            f.write_text("x" * int(clock.t + 2))
+
+    assert m.wait_with_progress_guard(_FakeProc(clock), [f], 100.0, activity=None, clock=clock, sleep=sleep,
+                                      poll_s=1.0) is False
+    assert 598.0 <= clock.t <= 602.0  # stopped one quiet period after the output stopped growing
+
+
+def test_tree_cpu_sums_the_tree_and_is_none_when_unreadable() -> None:
+    m = _mod()
+
+    class NoSuch(Exception):
+        pass
+
+    class FakePs:
+        NoSuchProcess = ZombieProcess = AccessDenied = NoSuch
+
+        class Process:
+            def __init__(self, pid):
+                if pid == 99:
+                    raise NoSuch()
+                self.pid = pid
+
+            def children(self, recursive=False):
+                return [FakePs.Process(2)] if self.pid == 1 else []
+
+            def cpu_times(self):
+                return type("T", (), {"user": 1.0, "system": 0.5})
+
+    assert m.tree_cpu_seconds(1, psutil=FakePs) == 3.0
+    assert m.tree_cpu_seconds(99, psutil=FakePs) is None
+
+
+# ---- review round: wiring of core_startup (kill, psutil present/absent), note cadence, first None reading ----
+class _RecProc:
+    """A fake Popen: runs for `lifetime` real seconds unless killed; records kill()/wait()."""
+
+    def __init__(self, lifetime=None):
+        import time as _t
+        self._t, self.born, self.lifetime = _t, _t.monotonic(), lifetime
+        self.killed = self.waited = 0
+        self.returncode = None
+        self.args = ["fake"]
+        self.pid = 4242
+
+    def poll(self):
+        if self.killed:
+            return -9
+        if self.lifetime is not None and self._t.monotonic() - self.born >= self.lifetime:
+            self.returncode = 0
+            return 0
+        return None
+
+    def kill(self):
+        self.killed += 1
+        self.returncode = -9
+
+    def wait(self):
+        self.waited += 1
+
+
+def _fake_install(m, tmp_path, monkeypatch, proc):
+    """core_startup against a fake layout whose Popen returns `proc`."""
+    py = tmp_path / "py"
+    py.write_text("x")
+    lay = type("L", (), {"env_py": lambda self, n: py})()
+    monkeypatch.setattr(m, "prereq_paths", lambda lay: {})
+    monkeypatch.setattr(m.subprocess, "Popen", lambda *a, **k: proc)
+    return lay
+
+
+def test_a_hung_startup_is_really_killed_and_reaped(tmp_path, monkeypatch, capsys) -> None:
+    m = _mod()
+    proc = _RecProc()
+    lay = _fake_install(m, tmp_path, monkeypatch, proc)
+    monkeypatch.setitem(sys.modules, "psutil", None)  # no psutil: only output counts, and it says so
+    rep = m.Report()
+    m.core_startup(rep, lay, False, timeout=1)
+    out = capsys.readouterr()
+    assert proc.killed == 1 and proc.waited == 1
+    assert rep.fails == 1 and "hang guard" in out.out
+    assert "psutil could not be loaded" in out.err and "fixed 1s clock" in out.err  # loud, never silent
+
+
+def test_with_psutil_present_a_cpu_busy_but_silent_startup_is_not_cut(tmp_path, monkeypatch, capsys) -> None:
+    import time as _t
+    m = _mod()
+    proc = _RecProc(lifetime=2.5)  # silent for 2.5 s, 2.5x the 1 s quiet period
+    lay = _fake_install(m, tmp_path, monkeypatch, proc)
+
+    class NoSuch(Exception):
+        pass
+
+    class FakePs:
+        NoSuchProcess = ZombieProcess = AccessDenied = NoSuch
+
+        class Process:
+            def __init__(self, pid):
+                pass
+
+            def children(self, recursive=False):
+                return []
+
+            def cpu_times(self):
+                return type("T", (), {"user": _t.monotonic() * 1.0, "system": 0.0})  # one busy core
+
+    monkeypatch.setitem(sys.modules, "psutil", FakePs)
+    monkeypatch.setattr(m, "SMOKE_SAMPLE_S", 0.2)
+    rep = m.Report()
+    m.core_startup(rep, lay, False, timeout=1)
+    err = capsys.readouterr().err
+    assert proc.killed == 0 and rep.fails == 0, "a start still using CPU must not be cut"
+    assert "psutil could not be loaded" not in err
+
+
+def test_the_psutil_load_psutil_returned_is_the_one_used_for_the_cpu_reading(tmp_path, monkeypatch, capsys) -> None:
+    """Wiring test (review R2c): psutil is NOT importable here; only what load_psutil() returns can supply CPU.
+    Passing nothing to tree_cpu_seconds (re-importing instead) would read None, count as no progress, and cut a busy start."""
+    import time as _t
+    m = _mod()
+    proc = _RecProc(lifetime=2.5)
+    lay = _fake_install(m, tmp_path, monkeypatch, proc)
+
+    class NoSuch(Exception):
+        pass
+
+    used: list[int] = []
+
+    class FakePs:
+        NoSuchProcess = ZombieProcess = AccessDenied = NoSuch
+
+        class Process:
+            def __init__(self, pid):
+                used.append(pid)
+
+            def children(self, recursive=False):
+                return []
+
+            def cpu_times(self):
+                return type("T", (), {"user": _t.monotonic() * 1.0, "system": 0.0})
+
+    monkeypatch.setitem(sys.modules, "psutil", None)          # a plain `import psutil` fails
+    monkeypatch.setattr(m, "load_psutil", lambda _lay: FakePs)  # only this route reaches psutil
+    monkeypatch.setattr(m, "SMOKE_SAMPLE_S", 0.2)
+    rep = m.Report()
+    m.core_startup(rep, lay, False, timeout=1)
+    assert used, "the psutil that load_psutil returned was never asked for a CPU reading"
+    assert proc.killed == 0 and rep.fails == 0, "a start still using CPU must not be cut"
+    assert "psutil could not be loaded" not in capsys.readouterr().err
+
+
+def test_the_note_is_once_per_quiet_period_not_every_poll() -> None:
+    m, clock = _mod(), _FakeClock()
+    notes: list[str] = []
+    assert _guard(m, clock, _FakeProc(clock, exits_at=1000.0), lambda: clock.t, note=notes.append) is True
+    assert 8 <= len(notes) <= 11  # 1000 s / 100 s quiet period, never one per 1 s poll
+
+
+def test_an_unreadable_first_cpu_reading_gives_no_credit_and_does_not_crash() -> None:
+    m, c1 = _mod(), _FakeClock()
+    seq = iter([None])
+    assert _guard(m, c1, _FakeProc(c1), lambda: next(seq, 5.0)) is False
+    assert c1.t <= 101.0  # no free credit from the unreadable first reading
+    c2, first = _FakeClock(), [True]
+
+    def rising():
+        if first[0]:
+            first[0] = False
+            return None
+        return c2.t
+
+    assert _guard(m, c2, _FakeProc(c2, exits_at=1000.0), rising) is True
+
+
+def test_tree_cpu_is_none_when_psutil_cannot_be_imported(monkeypatch) -> None:
+    m = _mod()
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    assert m.tree_cpu_seconds(1) is None
+
+
+# ---- psutil comes from the workbench environment when the bare installer python lacks it (hard rule 13) ----
+def test_load_psutil_falls_back_to_the_workbench_env_site_packages(tmp_path, monkeypatch) -> None:
+    m = _mod()
+    root = tmp_path / "AdAstra"
+    sp = root / "envs" / "workbench" / "Lib" / "site-packages"
+    (sp / "psutil").mkdir(parents=True)
+    (sp / "psutil" / "__init__.py").write_text("MARK = 'from-workbench'\n", encoding="utf-8")
+    monkeypatch.delitem(sys.modules, "psutil", raising=False)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if "site-packages" not in p or "workbench" in p])
+    import builtins
+    real = builtins.__import__
+
+    def _no_system_psutil(name, *a, **k):  # the bare installer python has none of its own
+        if name == "psutil" and str(sp) not in sys.path:
+            raise ImportError("no psutil here")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", _no_system_psutil)
+    got = m.load_psutil(m.Layout(root))
+    assert got is not None and got.MARK == "from-workbench"
+    sys.modules.pop("psutil", None)
+
+
+def test_load_psutil_is_none_when_nowhere(tmp_path, monkeypatch) -> None:
+    m = _mod()
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    assert m.load_psutil(m.Layout(tmp_path / "nothing")) is None
