@@ -130,9 +130,13 @@ LOCKS = NESTEGG / "locks"
 
 def test_lock_copy_is_byte_identical_to_its_recorded_source() -> None:
     import hashlib
-    for ln in (LOCKS / "SOURCE_SHA256.txt").read_text(encoding="utf-8").splitlines():
-        h, rel = ln.split()
+    rows = [ln.split() for ln in (LOCKS / "SOURCE_SHA256.txt").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert rows, "SOURCE_SHA256.txt records nothing, so nothing was compared"
+    for h, rel in rows:
         assert hashlib.sha256((LOCKS / rel).read_bytes()).hexdigest() == h, rel
+    # a lock list with no recorded line is never compared: every .txt under locks/ must be recorded
+    on_disk = {p.relative_to(LOCKS).as_posix() for p in LOCKS.rglob("*.txt") if p.name != "SOURCE_SHA256.txt"}
+    assert on_disk <= {rel for _, rel in rows}, sorted(on_disk - {rel for _, rel in rows})
 
 
 def test_every_list_belongs_to_a_part() -> None:
