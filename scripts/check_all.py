@@ -77,6 +77,15 @@ def _git(repo: Path, *args: str) -> str:
     return out.stdout.strip()
 
 
+def dirty_state(repo: Path) -> str:
+    """'yes' / 'no', or 'unknown' when git cannot answer (not a repo, git missing): never 'no' by default."""
+    try:
+        out = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return "yes" if out.stdout.strip() else "no"
+
+
 def _counts(text: str) -> dict[str, int]:
     """Parse pytest's last summary line: '12607 passed, 3 skipped, 5 xfailed in 600s'."""
     found: dict[str, int] = {}
@@ -111,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     root = (args.repos_root or repo.parent).resolve()
     head = _git(repo, "rev-parse", "HEAD") or "unknown"
-    dirty = "yes" if _git(repo, "status", "--porcelain") else "no"
+    dirty = dirty_state(repo)
 
     missing_hard = [n for k, n in NEEDS[name]["hard"] if not _have(k, n)]
     missing_soft = [n for k, n in NEEDS[name]["soft"] if not _have(k, n)]
@@ -187,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
         notes.append("tests failed AND these were missing, so the failures may be caused by the missing tools; re-run on a machine that has them before trusting this FAIL: " + ", ".join(missing_hard))
     if dirty == "yes":
         notes.append("working tree has uncommitted changes; the result is not tied to the head sha")
+    if dirty == "unknown":
+        notes.append("git could not say whether the working tree is clean; the result is not tied to a head sha")
     print()
     for n in notes:
         print(f"NOTE: {n}")
