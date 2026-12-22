@@ -128,9 +128,30 @@ def test_no_secret_reads() -> None:
 LOCKS = NESTEGG / "locks"
 
 
+def _source_rows(text: str) -> list[tuple[str, str]]:
+    """Every line must be '<sha256> <path>'. A blank or malformed line is a FAIL, never skipped (it used to raise)."""
+    rows = []
+    for n, ln in enumerate(text.splitlines(), 1):
+        parts = ln.split()
+        assert len(parts) == 2 and len(parts[0]) == 64, f"SOURCE_SHA256.txt line {n} is not '<sha256> <path>': {ln!r}"
+        rows.append((parts[0], parts[1]))
+    return rows
+
+
+def test_a_blank_or_malformed_source_line_is_a_fail_not_skipped() -> None:
+    good = "a" * 64 + " lists/x.txt"
+    assert _source_rows(good + "\n") == [("a" * 64, "lists/x.txt")]
+    for bad in (good + "\n\n", "\n" + good, good + "\n   \n", good + "\nnot-a-hash lists/y.txt", good + "\n" + "b" * 64):
+        try:
+            _source_rows(bad)
+        except AssertionError:
+            continue
+        raise AssertionError(f"accepted: {bad!r}")
+
+
 def test_lock_copy_is_byte_identical_to_its_recorded_source() -> None:
     import hashlib
-    rows = [ln.split() for ln in (LOCKS / "SOURCE_SHA256.txt").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    rows = _source_rows((LOCKS / "SOURCE_SHA256.txt").read_text(encoding="utf-8"))
     assert rows, "SOURCE_SHA256.txt records nothing, so nothing was compared"
     for h, rel in rows:
         assert hashlib.sha256((LOCKS / rel).read_bytes()).hexdigest() == h, rel
