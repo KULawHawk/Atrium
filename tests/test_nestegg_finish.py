@@ -586,6 +586,42 @@ def test_with_psutil_present_a_cpu_busy_but_silent_startup_is_not_cut(tmp_path, 
     assert "psutil could not be loaded" not in err
 
 
+def test_the_psutil_load_psutil_returned_is_the_one_used_for_the_cpu_reading(tmp_path, monkeypatch, capsys) -> None:
+    """Wiring test (review R2c): psutil is NOT importable here; only what load_psutil() returns can supply CPU.
+    Passing nothing to tree_cpu_seconds (re-importing instead) would read None, count as no progress, and cut a busy start."""
+    import time as _t
+    m = _mod()
+    proc = _RecProc(lifetime=2.5)
+    lay = _fake_install(m, tmp_path, monkeypatch, proc)
+
+    class NoSuch(Exception):
+        pass
+
+    used: list[int] = []
+
+    class FakePs:
+        NoSuchProcess = ZombieProcess = AccessDenied = NoSuch
+
+        class Process:
+            def __init__(self, pid):
+                used.append(pid)
+
+            def children(self, recursive=False):
+                return []
+
+            def cpu_times(self):
+                return type("T", (), {"user": _t.monotonic() * 1.0, "system": 0.0})
+
+    monkeypatch.setitem(sys.modules, "psutil", None)          # a plain `import psutil` fails
+    monkeypatch.setattr(m, "load_psutil", lambda _lay: FakePs)  # only this route reaches psutil
+    monkeypatch.setattr(m, "SMOKE_SAMPLE_S", 0.2)
+    rep = m.Report()
+    m.core_startup(rep, lay, False, timeout=1)
+    assert used, "the psutil that load_psutil returned was never asked for a CPU reading"
+    assert proc.killed == 0 and rep.fails == 0, "a start still using CPU must not be cut"
+    assert "psutil could not be loaded" not in capsys.readouterr().err
+
+
 def test_the_note_is_once_per_quiet_period_not_every_poll() -> None:
     m, clock = _mod(), _FakeClock()
     notes: list[str] = []
