@@ -2800,3 +2800,24 @@ def test_key_named_variables_never_reach_a_childs_environment(tmp_path, monkeypa
         assert m.run([sys.executable, "-c", probe], log, env=passed) == 0
         assert log.read_text(encoding="utf-8").strip().endswith("ADASTRA_ORDINARY")
     assert m.strip_key_vars({"PATH": "p", "SESSIONNAME": "s", "SSH_AUTH_SOCK": "x", "apikey": "x"}) == {"PATH": "p", "SESSIONNAME": "s"}
+
+
+def test_the_no_implicit_token_switch_survives_the_key_strip_by_exact_name_and_value(tmp_path, monkeypatch) -> None:
+    """IN-11 v6l (R3j): HF_HUB_DISABLE_IMPLICIT_TOKEN holds the word TOKEN but is the switch that stops huggingface_hub sending a
+    token file; it is kept by EXACT name and only with the value 1. A longer name, a prefix, or another value is still stripped."""
+    import sys
+    m = _mod()
+    sw = "HF_HUB_DISABLE_IMPLICIT_TOKEN"
+    assert m.strip_key_vars({sw: "1", "PATH": "p"}) == {sw: "1", "PATH": "p"}
+    assert m.strip_key_vars({sw.lower(): "1"}) == {sw.lower(): "1"}                  # Windows names are case-insensitive
+    assert m.strip_key_vars({sw: "0", "PATH": "p"}) == {"PATH": "p"}                  # any other value: gone
+    assert m.strip_key_vars({sw: "", sw + "_EXTRA": "1", "X" + sw: "1", "HF_TOKEN": "1"}) == {}
+    monkeypatch.setenv(sw, "1")
+    monkeypatch.setenv("HF_TOKEN", "x")
+    assert m.pytest_env()[sw] == "1" and "HF_TOKEN" not in m.pytest_env()           # a part's tests keep the switch
+    probe = "import os,sys;sys.stdout.write(os.environ.get(%r,'MISSING')+'/'+('HF_TOKEN' in os.environ and 'LEAK' or 'clean'))" % (sw,)
+    log = tmp_path / "run.log"
+    assert m.run([sys.executable, "-c", probe], log) == 0                            # run() children keep it too
+    assert log.read_text(encoding="utf-8").strip().endswith("1/clean")
+    monkeypatch.setenv(sw, "0")
+    assert sw not in m.pytest_env()

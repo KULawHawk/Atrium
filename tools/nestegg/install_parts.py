@@ -125,9 +125,17 @@ def pytest_cmd(py, noqt: list[str]) -> list:
 KEY_LIKE = re.compile(r"(?i)(^|[_\-.])(KEY|KEYS|TOKEN|SECRET|PASSWORD|PASSWD|PIN|PAT|CREDENTIAL|CREDENTIALS|AUTH|COOKIE|SESSION|SAS|PRIVATE)($|[_\-.])|APIKEY|ACCESSKEY|TOKEN|SECRET|PASSW|CREDENTIAL")
 
 
+# The one exact-name exception to the key-name rule: huggingface_hub's "send no token from the default folder" switch contains the
+# word TOKEN but is not a key (IN-11 v6l, R3j). Exact name only (never a pattern: a longer or different name is still stripped),
+# and only the value "1" survives, so nothing else can ride through under that name.
+HF_NO_IMPLICIT_TOKEN = "HF_HUB_DISABLE_IMPLICIT_TOKEN"
+
+
 def strip_key_vars(env: dict[str, str]) -> dict[str, str]:
-    """A copy of ``env`` without any key-named variable. Names are matched, values never read or printed."""
-    return {k: v for k, v in env.items() if not KEY_LIKE.search(k)}
+    """A copy of ``env`` without any key-named variable. Names are matched, values never read or printed (the one exception
+    keeps HF_HUB_DISABLE_IMPLICIT_TOKEN, by exact name, only with the value 1)."""
+    return {k: v for k, v in env.items()
+            if (k.upper() == HF_NO_IMPLICIT_TOKEN and v == "1") or (k.upper() != HF_NO_IMPLICIT_TOKEN and not KEY_LIKE.search(k))}
 
 
 def pytest_env(root: Path | None = None) -> dict[str, str]:
