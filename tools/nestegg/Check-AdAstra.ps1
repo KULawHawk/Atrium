@@ -136,12 +136,12 @@ if (-not $tessDir) { $tessDir = 'C:\Program Files\Tesseract-OCR' }
 $tessExe = Join-Path $tessDir 'tesseract.exe'
 if (Test-Path -LiteralPath $tessExe) {
     $tv = Try-Cmd $tessExe @('--version')
-    if ($tv) { Row 'PASS' 'Tesseract' ("{0} ({1})" -f $tv, $tessExe) }
-    else { Row 'GAP' 'Tesseract' ("{0} is there but '--version' gave no answer (a broken or incomplete install); the installer would not accept it" -f $tessExe) }
+    if ($tv -match '^tesseract\s+v?\d+\.\d+') { Row 'PASS' 'Tesseract' ("{0} ({1})" -f $tv, $tessExe) }
+    else { Row 'GAP' 'Tesseract' ("{0} is there but '--version' did not print a tesseract version line (a broken or incomplete install); the installer would not accept it" -f $tessExe) }
 } elseif (Get-Command tesseract -ErrorAction SilentlyContinue) {
     $tv = Try-Cmd 'tesseract' @('--version')
-    if ($tv) { Row 'PASS' 'Tesseract' ("{0} (on PATH: {1})" -f $tv, (Get-Command tesseract).Source) }
-    else { Row 'GAP' 'Tesseract' ("tesseract on PATH ({0}) gave no answer to '--version' (a broken or incomplete install)" -f (Get-Command tesseract).Source) }
+    if ($tv -match '^tesseract\s+v?\d+\.\d+') { Row 'PASS' 'Tesseract' ("{0} (on PATH: {1})" -f $tv, (Get-Command tesseract).Source) }
+    else { Row 'GAP' 'Tesseract' ("tesseract on PATH ({0}) did not print a tesseract version line to '--version' (a broken or incomplete install)" -f (Get-Command tesseract).Source) }
 } else { Row 'GAP' 'Tesseract' 'not found; installer adds it (one Windows security box)' }
 
 function Find-FirstFile([string[]]$Roots, [string]$Name) {
