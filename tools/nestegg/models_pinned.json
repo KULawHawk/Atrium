@@ -1740,6 +1740,7 @@
           "settings_dir": {
             "env": "_marker_cli",
             "code": "from surya.settings import settings;print(settings.MODEL_CACHE_DIR)",
+            "env_names": ["MODEL_CACHE_DIR"],
             "why": "surya's own MODEL_CACHE_DIR (platformdirs user_cache_dir('datalab')/models, or its env override); each folder holds manifest.json + the files it lists, which surya's check_manifest reads"
           }
         },
@@ -1759,6 +1760,7 @@
           "settings_dir": {
             "env": "_marker_cli",
             "code": "from marker.settings import settings;print(settings.FONT_DIR)",
+            "env_names": ["FONT_DIR"],
             "why": "marker's own FONT_DIR (<env>/lib/python3.13/site-packages/static/fonts on Linux, <env>\\Lib\\site-packages\\static\\fonts on Windows), read in that environment so both layouts resolve; download_font() skips the fetch when FONT_PATH already exists"
           }
         }

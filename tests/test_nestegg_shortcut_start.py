@@ -324,3 +324,21 @@ def test_a_start_that_goes_quiet_is_still_stopped_after_the_quiet_period(inst) -
     assert problem and problem.startswith("window:") and "no progress for 90s" in problem
     assert procs.stopped == [500]                           # still cleaned up
     assert clk.t < 400
+
+
+def test_launch_gets_no_key_named_variable(inst, monkeypatch) -> None:
+    """Child-environment audit 12/22 (R3j on #196): the launched Workbench got this process's whole environment.
+    Dummy markers only; the value below is not a key."""
+    lay, shell, *_ = inst
+    mark = "DUMMY-MARKER-NOT-A-KEY"
+    planted = ("ANTHROPIC_API_KEY", "HF_TOKEN", "GH_TOKEN", "RUNPOD_API_KEY", "CONCLAVE_VAULT_KEY", "MY_DB_PASSWORD",
+               "PIP_INDEX_URL", "UNLISTED_ORDINARY", "HF_HUB_DISABLE_IMPLICIT_TOKEN")
+    for k in planted:
+        monkeypatch.setenv(k, mark)
+    monkeypatch.setenv("ADASTRA_ORDINARY", "kept")
+    procs = FakeProcs(after_launch=WB())
+    _run(lay, shell, procs)
+    target, env = procs.launched[0]
+    assert sorted(k for k, v in env.items() if v == mark) == []
+    assert env["HF_HUB_DISABLE_IMPLICIT_TOKEN"] == "1" and env["ADASTRA_ORDINARY"] == "kept" and "PATH" in env
+    assert env["CONCLAVE_WORKBENCH_INSTANCE_KEY"].startswith("adastra-shortcut-check-")   # ours, named in code

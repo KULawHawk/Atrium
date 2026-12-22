@@ -264,7 +264,11 @@ def load_check(rep: Report, how: str) -> None:
     import os
     import subprocess
 
-    env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("nestegg_child_env", HERE / "child_env.py")
+    ce = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ce)
+    env = ce.child_env("local", {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})  # allow-list; offline, so no network tier
     r = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "--load-only", how],
                        env=env, capture_output=True, text=True)
     for ln in (r.stdout + r.stderr).splitlines():

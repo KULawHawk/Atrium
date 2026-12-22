@@ -39,6 +39,30 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+
+# This file also runs on its own (the adastra-saved-copies repo carries a copy without its neighbours), so the GitHub
+# CLI's environment is built here when child_env.py is not beside it. Same rule either way: an allow-list of NAMES, the
+# GitHub CLI's own credential names and nothing else key-named. Values are never read, printed or logged.
+_GH_ALLOW = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOMEDRIVE",
+    "HOMEPATH", "HOME", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "USERNAME", "USER", "LOGNAME", "LANG", "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE",
+    "SSL_CERT_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "GH_REPO"})
+
+
+def gh_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment for the GitHub CLI: an allow-list plus gh's own credential names, nothing else key-named.
+    The shared rule (child_env.py, github tier) when that file is beside this one, else the short list above."""
+    src = os.environ if environ is None else environ
+    rule = HERE / "child_env.py"
+    if rule.is_file():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("nestegg_child_env", rule)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.child_env("github", environ=src)
+    return {k: v for k, v in src.items() if k.upper() in _GH_ALLOW}
 CONFIG = HERE / "saved_copies.json"
 GH_MAX_ASSET = 2 * 1024**3  # GitHub: each release file must be under 2 GiB
 INDEX = "INDEX.json"
@@ -165,7 +189,7 @@ def _gh_ok() -> bool:
     gh = shutil.which("gh")
     if not gh:
         return False
-    return subprocess.run([gh, "auth", "status"], capture_output=True).returncode == 0
+    return subprocess.run([gh, "auth", "status"], env=gh_env(), capture_output=True).returncode == 0
 
 
 def _release_get(repo: str, tag: str, scratch: Path):
@@ -176,7 +200,7 @@ def _release_get(repo: str, tag: str, scratch: Path):
         if p.is_file():
             return p
         r = subprocess.run([gh, "release", "download", tag, "-R", repo, "-p", nm, "-D", str(scratch)],
-                           capture_output=True, text=True)
+                           env=gh_env(), capture_output=True, text=True)
         return p if r.returncode == 0 and p.is_file() else None
     return get
 
@@ -200,7 +224,7 @@ def _gh_stream(repo: str, tag: str, nm: str, write) -> str | None:
     import threading
 
     proc = subprocess.Popen([shutil.which("gh"), "release", "download", tag, "-R", repo, "-p", nm, "-O", "-"],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            env=gh_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     err: list[bytes] = []
     reader = threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)
     reader.start()
@@ -396,7 +420,7 @@ def placed_report(home: Path, say=print) -> int:
 def _release_exists(repo: str, tag: str) -> bool:
     """False only when GitHub says this release does not exist yet (a newly listed tag before its first publish)."""
     r = subprocess.run([shutil.which("gh"), "release", "view", tag, "-R", repo, "--json", "tagName"],
-                       capture_output=True, text=True)
+                       env=gh_env(), capture_output=True, text=True)
     return not (r.returncode != 0 and "release not found" in (r.stderr or "").lower())
 
 

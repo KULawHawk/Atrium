@@ -2809,9 +2809,10 @@ def test_the_no_implicit_token_switch_survives_the_key_strip_by_exact_name_and_v
     m = _mod()
     sw = "HF_HUB_DISABLE_IMPLICIT_TOKEN"
     assert m.strip_key_vars({sw: "1", "PATH": "p"}) == {sw: "1", "PATH": "p"}
-    assert m.strip_key_vars({sw.lower(): "1"}) == {sw.lower(): "1"}                  # Windows names are case-insensitive
-    assert m.strip_key_vars({sw: "0", "PATH": "p"}) == {"PATH": "p"}                  # any other value: gone
-    assert m.strip_key_vars({sw: "", sw + "_EXTRA": "1", "X" + sw: "1", "HF_TOKEN": "1"}) == {}
+    if os.name == "nt":
+        assert m.strip_key_vars({sw.lower(): "1"}) == {sw.lower(): "1"}              # Windows names are case-insensitive
+    assert m.strip_key_vars({sw: "0", "PATH": "p"}) == {sw: "0", "PATH": "p"}         # 4C: the strip keeps the exact name; the child env then FORCES the value (below)
+    assert m.strip_key_vars({sw + "_EXTRA": "1", "X" + sw: "1", "HF_TOKEN": "1"}) == {}
     monkeypatch.setenv(sw, "1")
     monkeypatch.setenv("HF_TOKEN", "x")
     assert m.pytest_env()[sw] == "1" and "HF_TOKEN" not in m.pytest_env()           # a part's tests keep the switch
@@ -2820,4 +2821,27 @@ def test_the_no_implicit_token_switch_survives_the_key_strip_by_exact_name_and_v
     assert m.run([sys.executable, "-c", probe], log) == 0                            # run() children keep it too
     assert log.read_text(encoding="utf-8").strip().endswith("1/clean")
     monkeypatch.setenv(sw, "0")
-    assert sw not in m.pytest_env()
+    assert m.pytest_env()[sw] == "1"                                                  # an inherited value is never used: we set 1
+
+
+def test_settings_dir_child_sees_the_override_variable_the_manifest_names(tmp_path: Path, monkeypatch) -> None:
+    """R3j on #199 (B1): the allow-list must not hide surya's MODEL_CACHE_DIR / marker's FONT_DIR from the child that computes the
+    folder, or the installer places and checks checkpoints in the default folder while the reader looks in the user's one."""
+    import subprocess
+    m = _mod()
+    man = json.loads((Path(m.HERE) / "models_pinned.json").read_text(encoding="utf-8"))
+    sds = [mm["settings_dir"] for rd in man["readers"].values() for mm in rd["models"].values() if mm.get("settings_dir")]
+    assert {n for sd in sds for n in sd.get("env_names", [])} == {"MODEL_CACHE_DIR", "FONT_DIR"}   # both real entries name theirs
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "envs" / "_marker_cli")], check=True)
+    monkeypatch.setenv("MODEL_CACHE_DIR", "/elsewhere/models")
+    monkeypatch.setenv("FONT_DIR", "/elsewhere/fonts")
+    monkeypatch.setenv("UNRELATED_NAME", "/nope")
+    log = tmp_path / "log.txt"
+    probe = "import os;print(os.environ.get('MODEL_CACHE_DIR','unset')+'|'+os.environ.get('FONT_DIR','unset')+'|'+os.environ.get('UNRELATED_NAME','unset'))"
+    for sd in sds:                                   # the real entries' env_names, with a probe in place of the library call
+        want = {"MODEL_CACHE_DIR": "/elsewhere/models|unset|unset", "FONT_DIR": "unset|/elsewhere/fonts|unset"}[sd["env_names"][0]]
+        assert m._settings_dir(tmp_path / "envs", dict(sd, code="print(%r)" % "x") , log) is not None
+        got = m._settings_dir(tmp_path / "envs", dict(sd, code=probe), log)
+        assert str(got).replace("\\", "/") == want, (sd["env_names"], got)
+    nonames = {"env": "_marker_cli", "code": probe}                                    # an entry naming nothing gets nothing
+    assert str(m._settings_dir(tmp_path / "envs", nonames, log)) == "unset|unset|unset"
