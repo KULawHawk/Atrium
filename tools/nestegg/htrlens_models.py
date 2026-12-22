@@ -22,7 +22,9 @@ import hashlib
 import json
 import os
 import sys
+import shutil
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -80,42 +82,130 @@ def kraken_cache_dir() -> Path:  # pragma: no cover - needs click from the reade
     return Path(click.get_app_dir("kraken"))
 
 
+def _saved_copies_module():  # pragma: no cover - loads the sibling script
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("nestegg_saved_copies", HERE / "saved_copies.py")
+    sc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sc)
+    return sc
+
+
+def _install_root() -> Path:  # pragma: no cover - reads the part's marker file
+    marker = Path(sys.prefix) / "adastra.json"  # written into every part's environment by install_parts.py
+    if marker.is_file():
+        return Path(json.loads(marker.read_text(encoding="utf-8"))["install_root"])
+    return Path(os.environ.get("ADASTRA_INSTALL_ROOT") or Path.home() / "AdAstra")
+
+
+ZENODO_TRIES = 3
+ZENODO_WAIT_SECONDS = (5, 20)
+
+
+def _from_cache_dir(k: dict, work: Path) -> Path | None:
+    """The CI cache folder (NESTEGG_KRAKEN_CACHE_DIR), a file named by its sha256. Never trusted: the caller hashes it."""
+    folder = os.environ.get("NESTEGG_KRAKEN_CACHE_DIR")
+    hit = Path(folder) / f"{k['sha256']}.mlmodel" if folder else None
+    return hit if hit is not None and hit.is_file() else None
+
+
+def _from_saved_copies(rep: "Report", k: dict, work: Path) -> Path | None:  # pragma: no cover - needs gh and the release
+    sc = _saved_copies_module()
+    dest = work / k["file_name"]
+    notes: list[str] = []
+    rc = sc.fetch_one(k["sha256"], k.get("bytes"), k["file_name"], dest, sc.load_config(), _install_root(), say=notes.append)
+    return dest if rc == 0 and dest.is_file() else None
+
+
+def _from_zenodo(rep: "Report", k: dict, work: Path) -> Path | None:  # pragma: no cover - needs the network and kraken
+    from kraken import repo as kraken_repo  # the reader's own fetcher
+
+    last = "no attempt"
+    for n in range(1, ZENODO_TRIES + 1):
+        try:
+            got = Path(kraken_repo.get_model(k["doi"], str(work)))
+            got = got if got.is_absolute() else work / got
+            if got.is_file():
+                return got
+            last = "kraken fetched no file"
+        except Exception as exc:  # a Zenodo timeout (504) is a source failure, never a pass
+            last = f"{type(exc).__name__}: {exc}"
+        rep.row("WARN", "Kraken model", f"Zenodo try {n} of {ZENODO_TRIES} failed: {last[:160]}")
+        if n < ZENODO_TRIES:
+            time.sleep(ZENODO_WAIT_SECONDS[min(n - 1, len(ZENODO_WAIT_SECONDS) - 1)])
+    return None
+
+
+def obtain_kraken(rep: "Report", k: dict, work: Path, sources=None) -> tuple[Path, str] | None:
+    """The pinned Kraken file from the first source whose bytes carry the pinned sha256:
+    the CI cache folder, then the saved copies, then Zenodo (retried). A source that is down, or gives other
+    bytes, is a WARN row naming it and the next source is tried; if none gives the pinned bytes the result is None
+    and the caller reports FAIL. Nothing here ever reports a pass."""
+    sources = sources or (("CI cache", lambda: _from_cache_dir(k, work)),
+                          ("saved copies", lambda: _from_saved_copies(rep, k, work)),
+                          ("Zenodo", lambda: _from_zenodo(rep, k, work)))
+    tried: list[str] = []
+    for label, get in sources:
+        try:
+            got = get()
+        except Exception as exc:  # pragma: no cover - a broken source is named, then the next is tried
+            rep.row("WARN", "Kraken model", f"{label} unusable: {type(exc).__name__}: {str(exc)[:160]}")
+            tried.append(f"{label}: error")
+            continue
+        if got is None:
+            tried.append(f"{label}: nothing")
+            continue
+        have = sha256_file(got)
+        if have != k["sha256"]:
+            rep.row("WARN", "Kraken model", f"{label} gave sha256 {have[:12]}..., not the pinned {k['sha256'][:12]}...; not used")
+            tried.append(f"{label}: wrong bytes")
+            continue
+        folder = os.environ.get("NESTEGG_KRAKEN_CACHE_DIR")
+        if folder and label != "CI cache":  # fill the CI cache for the next run; never over an existing file
+            keep = Path(folder) / f"{k['sha256']}.mlmodel"
+            if not keep.exists():
+                keep.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(got, keep)
+        return got, label
+    rep.row("FAIL", "Kraken model", "no source gave the pinned bytes (" + "; ".join(tried) + f"); pinned sha256 {k['sha256']}")
+    return None
+
+
 def fetch_kraken(rep: Report, man: dict, dry: bool, measure: bool = False) -> None:
     k = man["kraken"]
     if dry:
         rep.row("TODO", "Kraken model", f"would fetch {k['doi']} and require sha256 {k['sha256'][:12]}...")
         return
     if measure:
-        from kraken import repo as kraken_repo
-
         with tempfile.TemporaryDirectory() as tmp:
-            got = Path(kraken_repo.get_model(k["doi"], tmp))
-            got = got if got.is_absolute() else Path(tmp) / got
-            print(f"MEASURED kraken:{got.name} {got.stat().st_size} {sha256_file(got)}")
+            res = obtain_kraken(rep, k, Path(tmp))
+            if res is None:
+                return  # FAIL already said; measure mode never passes anyway
+            got, label = res
+            print(f"MEASURED kraken:{got.name} {got.stat().st_size} {sha256_file(got)} (from {label})")
         try:
+            from kraken import repo as kraken_repo
+
             desc = kraken_repo.get_description(k["doi"])
             print(f"MEASURED kraken-licence {json.dumps(desc.get('license') if isinstance(desc, dict) else str(desc))}")
         except Exception as exc:  # the licence read is informational in measure mode
-            print(f"MEASURED kraken-licence unreadable ({type(exc).__name__}: {exc})")
+            print(f"MEASURED kraken-licence unreadable ({type(exc).__name__}: {exc}); manifest says {k.get('license')}")
         return
     cache = kraken_cache_dir()
     target = cache / k["cache_name"]
     if not target.is_file():
-        from kraken import repo as kraken_repo  # the reader's own fetcher
-
         cache.mkdir(parents=True, exist_ok=True)
         # its own new folder beside the cache, left in place afterwards: nothing is deleted (SEC-8)
         tmp = Path(tempfile.mkdtemp(prefix=".download-", dir=cache))
-        got = Path(kraken_repo.get_model(k["doi"], str(tmp)))
-        if not got.is_absolute():
-            got = tmp / got
-        if not got.is_file():
-            rep.row("FAIL", "Kraken model", f"kraken fetched no file for {k['doi']} (its folder {tmp} is left; nothing deleted)")
-            return
-        if sha256_file(got) != k["sha256"]:
-            rep.row("FAIL", "Kraken model", f"downloaded file does not match the pinned sha256; not installed (it is left at {got}; nothing deleted)")
-            return
-        got.replace(target)  # target is not there (checked above), so nothing is overwritten
+        res = obtain_kraken(rep, k, tmp)
+        if res is None:
+            return  # FAIL said, naming every source tried
+        got, label = res
+        rep.row("INFO", "Kraken source", label)
+        if got.parent == tmp:
+            got.replace(target)  # target is not there (checked above), so nothing is overwritten
+        else:
+            shutil.copyfile(got, target)
     if check_file(rep, "Kraken model", target, k["sha256"], k.get("bytes")):
         rep.row("INFO", "Kraken licence", k.get("attribution", k.get("license", "")))
 
