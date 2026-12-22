@@ -12,7 +12,7 @@ PARTS = {p["name"]: p for p in json.loads((NESTEGG / "parts.json").read_text(enc
 def test_claimclassifier_is_a_part_whose_first_root_is_its_own_spoke() -> None:
     p = PARTS["claimclassifier"]
     assert p["roots"][0] == "conclave_infra_claimclassifier" and "conclave_contracts" in p["roots"]
-    assert "obsidian" in p["add_repos"] and p["python"] == "3.13"
+    assert "obsidian" not in p.get("add_repos", []) and p["python"] == "3.13"  # vendored obsidian arrives via the closure; add_repos would double it
 
 
 def test_its_list_locks_what_the_spoke_imports_and_obsidians_base_requirements() -> None:
