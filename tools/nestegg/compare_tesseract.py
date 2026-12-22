@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -33,7 +34,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 INPUTS = HERE / "comparison" / "tesseract"
-RUN_GUARD_S = 600  # per page; a hang guard only, far beyond a normal run of a few seconds
+RUN_GUARD_S = 600  # QUIET period per page (RUN-3): a page is stopped only after this long with no progress
+
+
+def _guard():
+    spec = importlib.util.spec_from_file_location("nestegg_progress_guard", HERE / "progress_guard.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def find_exe(folder: Path) -> Path | None:
@@ -55,8 +63,8 @@ def sha256(path: Path) -> str:
 def run(exe: Path, args: list[str]) -> tuple[int, str, str]:
     env = dict(os.environ)
     env.pop("TESSDATA_PREFIX", None)  # each install reads its own language data, never a shared override
-    p = subprocess.run([str(exe), *args], capture_output=True, timeout=RUN_GUARD_S, env=env)
-    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    p = _guard().run_guarded([str(exe), *args], RUN_GUARD_S, env=env, text=True, what="tesseract")
+    return p.returncode, p.stdout, p.stderr
 
 
 def version(exe: Path) -> str:
@@ -137,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 rc, out, err = run(exe, [str(f), "stdout", *args])
             except subprocess.TimeoutExpired:
-                row("FAIL", f"{pg['file']} ({label})", f"still running after {RUN_GUARD_S} s")
+                row("FAIL", f"{pg['file']} ({label})", f"no progress for {RUN_GUARD_S} s (hang guard)")
                 continue
             if rc != 0:
                 row("FAIL", f"{pg['file']} ({label})", f"exit {rc}: {err.strip()[:300]}")

@@ -29,11 +29,19 @@ environments record" in Settings > Harness (empty is off).
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 import time
+
+
+def _guard():
+    spec = importlib.util.spec_from_file_location("nestegg_progress_guard", os.path.join(os.path.dirname(os.path.abspath(__file__)), "progress_guard.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def keep_copy(path) -> str | None:
@@ -86,8 +94,8 @@ def main(harness_py: str) -> int:
     if seen is None or os.path.normcase(os.path.abspath(seen)) != os.path.normcase(target):
         print(f"WORKBENCH-HARNESS: FAIL the Workbench resolves harness.python to {seen!r}, not {target}")
         return 1
-    r = subprocess.run([seen, "-m", "conclave_harness_adapters.pipeline_run", "--help"],
-                       capture_output=True, text=True, timeout=300)
+    r = _guard().run_guarded([seen, "-m", "conclave_harness_adapters.pipeline_run", "--help"], 300, text=True,
+                             what="pipeline_run --help")  # 300 s is a QUIET period (RUN-3), not a whole-run clock
     if r.returncode != 0:
         tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
         print(f"WORKBENCH-HARNESS: FAIL {seen} -m conclave_harness_adapters.pipeline_run --help exited "
@@ -129,8 +137,8 @@ def reader_envs(record: str, harness_py: str) -> int:
     if seen is None or os.path.normcase(os.path.abspath(seen)) != os.path.normcase(target):
         print(f"WORKBENCH-READER-ENVS: FAIL the Workbench resolves harness.reader_envs to {seen!r}, not {target}")
         return 1
-    r = subprocess.run([os.path.abspath(harness_py), "-m", "conclave_harness_adapters.preset_probe", "--reader-envs", seen],
-                       capture_output=True, text=True, timeout=600)
+    r = _guard().run_guarded([os.path.abspath(harness_py), "-m", "conclave_harness_adapters.preset_probe", "--reader-envs", seen],
+                             600, text=True, what="preset_probe")  # 600 s is a QUIET period (RUN-3)
     try:
         ok = r.returncode == 0 and isinstance(json.loads(r.stdout.strip().splitlines()[-1]), dict)
     except (ValueError, IndexError):

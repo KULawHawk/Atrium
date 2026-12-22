@@ -282,3 +282,45 @@ def test_check_itself_refuses_a_bad_wait_and_starts_nothing(inst, bad) -> None:
     procs = FakeProcs(after_launch=WB())
     rep, problem = _run(lay, shell, procs, wait_s=bad)
     assert problem and problem.startswith("wait:") and not procs.launched
+
+
+class SlowWindowProcs(FakeProcs):
+    """The process starts at once but its window only shows `after_s` fake seconds later (a slow first start)."""
+
+    def __init__(self, clk, after_s: float) -> None:
+        super().__init__(after_launch={500: ("x", "")})
+        self.clk, self.after_s, self.t_launch = clk, after_s, None
+
+    def launch(self, target, env):
+        super().launch(target, env)
+        self.t_launch = self.clk.t
+
+    def snapshot(self, envdir):
+        st = dict(self.state)
+        if self.t_launch is not None and self.clk.t - self.t_launch >= self.after_s and 500 in st:
+            st[500] = ("x", "Ad Astra Workbench")
+        return st
+
+
+def _run_slow(lay, shell, procs, clk, **kw):
+    rep = m.Report()
+    problem = m.check(rep, lay, shell, procs, sleep=clk.sleep, clock=clk.now, on_windows=True, **kw)
+    return rep, problem
+
+
+def test_a_slow_start_that_keeps_using_cpu_gets_its_window_past_the_old_90s_cap(inst) -> None:
+    lay, shell, *_ = inst
+    clk = Clock()
+    procs = SlowWindowProcs(clk, after_s=400)               # window after 6.7 min; the old wait gave up at 90 s
+    rep, problem = _run_slow(lay, shell, procs, clk, wait_s=90, cpu_probe=lambda pids: clk.t * 0.8)
+    assert problem is None, problem
+
+
+def test_a_start_that_goes_quiet_is_still_stopped_after_the_quiet_period(inst) -> None:
+    lay, shell, *_ = inst
+    clk = Clock()
+    procs = SlowWindowProcs(clk, after_s=10**9)             # never shows a window; CPU flat
+    rep, problem = _run_slow(lay, shell, procs, clk, wait_s=90, cpu_probe=lambda pids: 1.0)
+    assert problem and problem.startswith("window:") and "no progress for 90s" in problem
+    assert procs.stopped == [500]                           # still cleaned up
+    assert clk.t < 400

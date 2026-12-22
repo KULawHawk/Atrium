@@ -37,7 +37,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 WIN = os.name == "nt"
-DEFAULT_WAIT_S = 90   # hang guard only (RUN-3)
+DEFAULT_WAIT_S = 90   # QUIET period (RUN-3): the window wait stops only after this long with no progress
 GONE_WAIT_S = 20
 NAME = "Ad Astra Workbench"
 TAG = "GUI-02"
@@ -52,6 +52,7 @@ def _load(name: str, path: Path):
     return mod
 
 
+pg = _load("nestegg_progress_guard_gui02", HERE / "progress_guard.py")
 fin = _load("nestegg_install_finish_gui02", HERE / "install_finish.py")
 ip = fin.ip
 Report = fin.Report
@@ -119,7 +120,8 @@ def _inside(child: Path, parent: Path) -> bool:
 
 
 def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float = DEFAULT_WAIT_S, dry: bool = False,
-          sleep=time.sleep, clock=time.monotonic, poll_s: float = 1.0, on_windows: bool | None = None) -> str | None:
+          sleep=time.sleep, clock=time.monotonic, poll_s: float = 1.0, on_windows: bool | None = None,
+          cpu_probe=None) -> str | None:
     """Runs the five checks. Returns None on PASS, else the first failing check's text (rows are printed as it goes)."""
     first: list[str] = []
 
@@ -178,7 +180,7 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
         return first[0]
     rep.row("PASS", "launcher", f"{tgt} starts {exe}")
     if dry:
-        rep.row("TODO", "start", f"would start {tgt}, wait up to {wait_s:.0f}s for a Workbench window, then stop only "
+        rep.row("TODO", "start", f"would start {tgt}, wait for a Workbench window (stops only after {wait_s:.0f}s with no progress), then stop only "
                                  "the new Workbench processes")
         return first[0] if first else None
     # 3. start it the way a click does
@@ -198,6 +200,15 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
     t0 = clock()
     seen: dict[int, tuple[str, str]] = {}
     shown: tuple[int, str] | None = None
+    if cpu_probe is None:
+        def cpu_probe(pids):
+            vals = [pg.tree_cpu_seconds(p) for p in pids]
+            vals = [v for v in vals if v is not None]
+            return sum(vals) if vals else None
+        if not pg.cpu_probe_available():
+            print("GUI-02: no CPU reading is available (psutil missing); the window wait acts like a fixed "
+                  f"{wait_s:.0f}s quiet period once the process starts", file=sys.stderr, flush=True)
+    guard = pg.QuietGuard(wait_s, clock=clock, what="GUI-02 window wait")
     while True:
         try:
             now = procs.snapshot(envdir)
@@ -206,7 +217,8 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
             break
         seen = {p: v for p, v in now.items() if p not in before}
         shown = next(((p, v[1]) for p, v in seen.items() if v[1].strip()), None)
-        if shown or clock() - t0 >= wait_s:
+        # progress = the first new process appearing, or the new processes' CPU rising; never the clock alone
+        if shown or guard.tick(bool(seen), cpu_probe(sorted(seen)) if seen else None):
             break
         sleep(poll_s)
     if shown:
@@ -215,7 +227,7 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
     elif not first:
         how = (f"{len(seen)} new Workbench process(es) started but none showed a window" if seen
                else "no new Workbench process appeared")
-        fail("window", f"{how} within the {wait_s:.0f}s hang guard")
+        fail("window", f"{how}; no progress for {wait_s:.0f}s (hang guard)")
     # 5. stop only what we started, and prove it is gone
     if seen:
         procs.stop(sorted(seen))
@@ -242,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="GUI-02: the installed Workbench shortcut opens the Workbench")
     ap.add_argument("--root", type=Path, required=True)
     ap.add_argument("--which", choices=("desktop", "start"), default="desktop")
-    ap.add_argument("--wait", type=_wait_arg, default=DEFAULT_WAIT_S, help="hang guard in seconds (default 90)")
+    ap.add_argument("--wait", type=_wait_arg, default=DEFAULT_WAIT_S, help="quiet period in seconds with no progress before the window wait gives up (default 90)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     lay = fin.Layout(a.root)

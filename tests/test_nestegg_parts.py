@@ -399,6 +399,18 @@ def _wbh_with_fake_workbench(tmp_path: Path, monkeypatch, store: dict, settings:
     return w
 
 
+def _stub_guarded_run(monkeypatch, w, fn) -> None:
+    """workbench_harness runs its probes through progress_guard.run_guarded (RUN-3), not subprocess.run:
+    stand in for that one call, keeping the same (argv, **kw) shape the old stub saw, and check the QUIET period."""
+    import types
+
+    def run_guarded(argv, quiet_s, **kw):
+        assert quiet_s in (300, 600), quiet_s  # the quiet periods the harness probes are written with
+        return fn(argv, **kw)
+
+    monkeypatch.setattr(w, "_guard", lambda: types.SimpleNamespace(run_guarded=run_guarded))
+
+
 def test_workbench_harness_keeps_a_copy_of_the_settings_file_before_every_save(tmp_path: Path, monkeypatch, capsys) -> None:
     """HARD STOP 4: the Workbench's own save rewrites user_settings.json in place, so a copy is kept first (create-only)."""
     import subprocess
@@ -408,7 +420,7 @@ def test_workbench_harness_keeps_a_copy_of_the_settings_file_before_every_save(t
     rec = tmp_path / "reader_envs.json"
     rec.write_text("{}")
     ok = lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"presets": {}}\n', "")
-    monkeypatch.setattr(w.subprocess, "run", ok)
+    _stub_guarded_run(monkeypatch, w, ok)
     # no settings file yet: nothing to keep, and the save still happens
     assert w.reader_envs(str(rec), "py") == 0
     assert not list(tmp_path.glob("user_settings.json.kept-*"))
@@ -429,14 +441,14 @@ def test_workbench_harness_keeps_a_copy_of_the_settings_file_before_every_save(t
     # failure path: the put-back-off save also keeps a copy first
     store.clear()
     settings.write_text('{"x": 1}')
-    monkeypatch.setattr(w.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 2, "", "boom\n"))
+    _stub_guarded_run(monkeypatch, w, lambda cmd, **k: subprocess.CompletedProcess(cmd, 2, "", "boom\n"))
     assert w.reader_envs(str(rec), "py") == 1
     assert len(list(tmp_path.glob("user_settings.json.kept-*"))) >= 4
     # the harness.python path
     store.clear()
     settings.write_text('{"y": 2}')
     before = len(list(tmp_path.glob("user_settings.json.kept-*")))
-    monkeypatch.setattr(w.subprocess, "run", ok)
+    _stub_guarded_run(monkeypatch, w, ok)
     assert w.main(str(tmp_path / "hpy")) == 0
     assert len(list(tmp_path.glob("user_settings.json.kept-*"))) == before + 1
 
@@ -1460,12 +1472,12 @@ def test_workbench_reader_envs_writes_only_blank_and_puts_back_off_when_the_prob
     spec.loader.exec_module(w)
     rec = tmp_path / "reader_envs.json"
     rec.write_text("{}")
-    monkeypatch.setattr(w.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"presets": {}}\n', ""))
+    _stub_guarded_run(monkeypatch, w, lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"presets": {}}\n', ""))
     assert w.reader_envs(str(rec), "py") == 0 and store["harness.reader_envs"] == str(rec)
     store["harness.reader_envs"] = "C:/chosen.json"  # a value the person chose is never overwritten
     assert w.reader_envs(str(rec), "py") == 1 and store["harness.reader_envs"] == "C:/chosen.json"
     store.clear()
-    monkeypatch.setattr(w.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 2, "", "boom\n"))
+    _stub_guarded_run(monkeypatch, w, lambda cmd, **k: subprocess.CompletedProcess(cmd, 2, "", "boom\n"))
     assert w.reader_envs(str(rec), "py") == 1 and store["harness.reader_envs"] == ""  # put back off
     store["harness.reader_envs"] = str(rec)  # an earlier install left it on, and now the probe fails
     assert w.reader_envs(str(rec), "py") == 1 and store["harness.reader_envs"] == str(rec)
