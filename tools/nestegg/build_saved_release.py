@@ -148,6 +148,30 @@ def prove_contained(items: list[dict], fetch=None) -> list[str]:
     return probs
 
 
+def proof_report(items: list[dict], fetch=None) -> tuple[list[str], str]:
+    """Run prove_contained and say so out loud: returns (FAIL lines, one summary line). Zero contained files is a FAIL,
+    never a quiet pass: the pinned lists hold archives and bundled files, so none found means the walk or the pins broke.
+    A parent that cannot be proven at all (pin mismatch, no address, failed download) leaves EVERY child of it unproved,
+    so the count never reads as a partial pass; parents are counted by distinct sha256, only when they were proven."""
+    total = sum(len(it["children"]) for it in items)
+    probs = prove_contained(items, fetch)  # every detail line the old code printed stays
+    if total == 0:
+        return (["no contained files found to prove (expected the kept files of the saved archives and the bundled "
+                 "files of the saved wheel)"] + probs, "PROVED contained files: 0 of 0 in 0 parents")
+    unproved = 0
+    good_parents: set[str] = set()
+    for it in items:
+        pname = it["parent"]["name"]
+        whole = any(p.startswith(f"{pname}:") and " is not inside " not in p for p in probs)  # the parent itself failed
+        if whole:
+            unproved += len(it["children"])
+            continue
+        unproved += sum(1 for cname in it["children"] if any(f": {cname} (sha256 " in p and p.endswith(f"is not inside {pname}") for p in probs))
+        good_parents.add(it["parent"]["sha256"])
+    return probs, (f"PROVED contained files: {total - unproved} of {total} in {len(good_parents)} parents"
+                   + (f" ({unproved} unproved)" if unproved else ""))
+
+
 def model_items() -> list[dict]:
     out: dict[str, dict] = {}
     contained = {sha for it in contained_items() for sha in it["children"].values()}
@@ -316,9 +340,11 @@ def main(argv: list[str] | None = None) -> int:
     idx = json.loads((store / "INDEX.json").read_text()) if (store / "INDEX.json").exists() else {}
     fails = done = 0
     if a.kind == "models":  # every url-less entry must really sit inside a saved archive or package: prove it, never assume
-        for pr in prove_contained(contained_items()):
+        probs, summary = proof_report(contained_items())
+        for pr in probs:
             fails += 1
             print(f"FAIL  contained file  {pr}", flush=True)
+        print(f"SAVED-RELEASE: {summary}", flush=True)
     measured: dict[str, str] = {}
     by_name = {e["name"]: s for s, e in idx.items()}
     for i in items[: a.limit or None]:
