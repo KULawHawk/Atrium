@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+import win_symlink_guard
+
 ROSTER = ["alpha", "beta", "hub"]
 
 
@@ -75,3 +77,10 @@ def suite(tmp_path: Path):
     reg_path = tmp_path / "registry.json"
     write_json(reg_path, reg)
     return copy.deepcopy(reg), reg_path, root
+
+
+@pytest.fixture(autouse=True)
+def _skip_where_windows_refuses_symlinks(monkeypatch):
+    """CP-14 windows-sweep: on Windows without the symlink privilege (WinError 1314) a test that makes a symlink is
+    skipped with the reason shown; see win_symlink_guard. Everywhere else this does nothing."""
+    win_symlink_guard.install(monkeypatch)
