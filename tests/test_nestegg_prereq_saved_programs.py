@@ -130,7 +130,7 @@ def test_python_runs_per_user_without_touching_path(tmp_path) -> None:
     pf = tmp_path / "pins.json"
     pf.write_text(json.dumps(pin), encoding="utf-8")
     out = _run(tmp_path, "python", pinfile=pf, keep=body)
-    assert "/quiet InstallAllUsers=0 Include_launcher=1 PrependPath=0" in out and "RESULT done" in out
+    assert "/quiet InstallAllUsers=0 Include_launcher=1 InstallLauncherAllUsers=0 PrependPath=0" in out and "RESULT done" in out
 
 
 def test_the_msi_runs_through_msiexec_with_a_progress_bar_so_windows_can_ask(tmp_path) -> None:
@@ -160,9 +160,20 @@ def test_no_saved_copy_at_all_returns_none_so_winget_can_run_and_says_so(tmp_pat
     assert "RESULT none" in out2 and "no Python yet" in out2
 
 
-def test_a_missing_pin_file_returns_none_loudly(tmp_path) -> None:
+def test_a_missing_or_malformed_pin_file_is_fail_not_winget(tmp_path) -> None:
     out = _run(tmp_path, "git", pinfile=tmp_path / "missing.json")
-    assert "RESULT none" in out and "no pinned saved copy is listed" in out
+    assert "RESULT failed" in out and "is missing" in out and "winget was not tried" in out and "ROW FAIL X" in out
+    bad = tmp_path / "bad.json"
+    bad.write_text("{ not json", encoding="utf-8")
+    out = _run(tmp_path, "git", pinfile=bad)
+    assert "RESULT failed" in out and "could not be read" in out
+    nosha = tmp_path / "nosha.json"
+    nosha.write_text(json.dumps({"programs": {"git": {"file_name": "g.exe", "sha256": "xyz"}}}), encoding="utf-8")
+    out = _run(tmp_path, "git", pinfile=nosha)
+    assert "RESULT failed" in out and "no valid sha256" in out
+    nokey = tmp_path / "nokey.json"
+    nokey.write_text(json.dumps({"programs": {}}), encoding="utf-8")
+    assert "has no entry for git" in _run(tmp_path, "git", pinfile=nokey)
 
 
 def test_a_fetched_copy_is_hash_checked_before_it_runs(tmp_path) -> None:
@@ -208,3 +219,110 @@ def test_dry_run_text_says_saved_copy_first_for_the_six_and_winget_only_for_othe
     code = PS1.read_text(encoding="utf-8")
     assert "from the saved copy first (sha256 checked), else " in code
     assert code.count("$SavedKey)") >= 2
+
+
+def _ensure_run(tmp_path: Path, key: str, body: bytes | None, pin_sha_of: bytes) -> str:
+    """Drives the REAL Ensure function (not just Install-FromSavedCopy), with winget stubbed to shout if it is ever called."""
+    pwsh = _pwsh()
+    if not pwsh:
+        pytest.skip("pwsh not installed here (set NESTEGG_TEST_PWSH)")
+    text = PS1.read_text(encoding="utf-8")
+    ensure = text[text.index("function Ensure("):text.index("# --- Tesseract: locked")]
+    pin = json.loads((NESTEGG / "programs_pinned.json").read_text(encoding="utf-8"))
+    pin["programs"][key]["sha256"] = hashlib.sha256(pin_sha_of).hexdigest()
+    pf = tmp_path / "pins.json"
+    pf.write_text(json.dumps(pin), encoding="utf-8")
+    root = tmp_path / "root"
+    if body is not None:
+        d = root / ".adastra" / "kept" / "programs"
+        d.mkdir(parents=True)
+        (d / pin["programs"][key]["file_name"]).write_bytes(body)
+    script = (STUBS + "function winget { Write-Host 'WINGET-CALLED'; $global:LASTEXITCODE = 1 }\n$DryRun = $false; $AssumeYes = $false\n"
+              + f"$InstallRoot = '{root}'\n" + _block() + f"$script:PinFile = '{pf}'\n" + ensure +
+              f"Ensure 'X' {{ if (Test-Path -LiteralPath $env:T_MARKER) {{ 'FOUND' }} else {{ $null }} }} 'X.X' '1.0' @() '(n)' '{key}' '' '' '{key}'\nWrite-Host \"FAILS $($script:fails)\"\n")
+    f = tmp_path / "ensure_run.ps1"
+    f.write_text(script, encoding="utf-8")
+    env = dict(os.environ, T_MARKER=str(tmp_path / "marker"), LOCALAPPDATA=str(tmp_path / "lad"))
+    out = subprocess.run([pwsh, "-NoProfile", "-File", str(f)], capture_output=True, text=True, env=env, timeout=90)
+    return out.stdout + out.stderr
+
+
+def test_ensure_with_a_wrong_sha_copy_stops_and_never_calls_winget(tmp_path) -> None:
+    out = _ensure_run(tmp_path, "git", body=b"wrong bytes", pin_sha_of=b"the right bytes")
+    assert "WINGET-CALLED" not in out and "ROW FAIL X" in out and "FAILS 1" in out and "START" not in out
+
+
+def test_ensure_goes_to_winget_only_when_no_saved_copy_can_be_read(tmp_path) -> None:
+    out = _ensure_run(tmp_path, "git", body=None, pin_sha_of=b"x")  # pins fine, no copy, no py result: falls to winget (said out loud)
+    assert "WINGET-CALLED" in out  # the one case winget runs: no saved copy readable at all
+
+
+def test_a_changed_saved_copy_is_fail_not_a_quiet_fall_to_winget(tmp_path) -> None:
+    pwsh = _pwsh()
+    if not pwsh:
+        pytest.skip("pwsh not installed here (set NESTEGG_TEST_PWSH)")
+    script = (STUBS.replace("function py {", "function py_old {") +
+              "function py { Write-Output 'WARN  Git-2.56.1-64-bit.exe  home copy: copy changed: its bytes are not the pinned sha256'; Write-Output 'SAVED-COPY: FAIL x: not found' }\n"
+              f"$InstallRoot = '{tmp_path / 'root'}'\n" + _block() + f"$script:PinFile = '{NESTEGG / 'programs_pinned.json'}'\n"
+              "$r = Install-FromSavedCopy 'X' 'git' { $null }\nWrite-Host \"RESULT $r\"\n")
+    f = tmp_path / "chg.ps1"
+    f.write_text(script, encoding="utf-8")
+    out = subprocess.run([pwsh, "-NoProfile", "-File", str(f)], capture_output=True, text=True, timeout=90, env=dict(os.environ, LOCALAPPDATA=str(tmp_path / "lad")))
+    o = out.stdout + out.stderr
+    assert "RESULT failed" in o and "could not be used" in o and "winget was not tried" in o and "START" not in o
+
+
+def test_a_leftover_unpack_folder_is_never_taken_for_an_installed_poppler(tmp_path) -> None:
+    """R3b/R3j B1: a failed unpack leaves poppler-25.07.0-0.unpack-<stamp>; Find-Poppler must not return it."""
+    pwsh = _pwsh()
+    if not pwsh:
+        pytest.skip("pwsh not installed here (set NESTEGG_TEST_PWSH)")
+    text = PS1.read_text(encoding="utf-8")
+    funcs = text[text.index("function Find-FirstFile"):text.index("function Find-Mutool")]
+    lad = tmp_path / "lad"
+    def mk(name: str) -> Path:
+        d = lad / "AdAstra" / "tools" / name  # pwsh turns the script's backslashes into '/' on Linux, so real nested folders match
+        (d / "Library" / "bin").mkdir(parents=True)
+        (d / "Library" / "bin" / "pdftoppm.exe").write_bytes(b"MZ")
+        return d
+    mk("poppler-25.07.0-0.unpack-20261222_040000")
+    script = ("$env:CONCLAVE_POPPLER_BIN = ''; $env:CONCLAVE_POPPLER_DIR = ''\n" + funcs + "\n$r = Find-Poppler\nWrite-Host \"FIND-POPPLER: [$r]\"\n")
+    f = tmp_path / "fp.ps1"
+    f.write_text(script, encoding="utf-8")
+    env = dict(os.environ, LOCALAPPDATA=str(lad), PATH="/nonexistent", ProgramFiles=str(tmp_path / "pf"))
+    out = subprocess.run([pwsh, "-NoProfile", "-File", str(f)], capture_output=True, text=True, env=env, timeout=90)
+    assert "FIND-POPPLER: []" in out.stdout, out.stdout + out.stderr
+    mk("poppler-25.07.0-0")
+    out = subprocess.run([pwsh, "-NoProfile", "-File", str(f)], capture_output=True, text=True, env=env, timeout=90)
+    assert "FIND-POPPLER: [" in out.stdout and "unpack-2026" not in out.stdout and "poppler-25.07.0-0" in out.stdout, out.stdout
+
+
+def test_unzip_never_overwrites_an_existing_file(tmp_path) -> None:
+    pwsh = _pwsh()
+    if not pwsh:
+        pytest.skip("pwsh not installed here (set NESTEGG_TEST_PWSH)")
+    zp = tmp_path / "z.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("poppler-25.07.0/a.txt", b"new")
+    to = tmp_path / "to"
+    to.mkdir()
+    (to / "a.txt").write_bytes(b"old")
+    text = PS1.read_text(encoding="utf-8")
+    fn = text[text.index("function Expand-ZipUnderRoot"):text.index("function Install-FromSavedCopy")]
+    script = fn + f"\ntry {{ Expand-ZipUnderRoot '{zp}' '{to}' 'poppler-25.07.0'; Write-Host 'EXPANDED' }} catch {{ Write-Host \"REFUSED $($_.Exception.Message)\" }}\n"
+    f = tmp_path / "ex.ps1"
+    f.write_text(script, encoding="utf-8")
+    out = subprocess.run([pwsh, "-NoProfile", "-File", str(f)], capture_output=True, text=True, timeout=90).stdout
+    assert "REFUSED" in out and (to / "a.txt").read_bytes() == b"old"
+
+
+def test_an_existing_unpack_working_folder_is_fail_not_merged_into(tmp_path) -> None:
+    body = b"zipish"
+    pin = json.loads((NESTEGG / "programs_pinned.json").read_text(encoding="utf-8"))
+    pin["programs"]["poppler_bin"]["sha256"] = hashlib.sha256(body).hexdigest()
+    pf = tmp_path / "pins.json"
+    pf.write_text(json.dumps(pin), encoding="utf-8")
+    dest = tmp_path / "tools" / "poppler-25.07.0-0"
+    (tmp_path / "tools" / "poppler-25.07.0-0.unpack-T").mkdir(parents=True)  # the probe's $stamp is 'T'
+    out = _run(tmp_path, "poppler_bin", pinfile=pf, keep=body, zipdir=dest)
+    assert "RESULT failed" in out and "not merged into" in out

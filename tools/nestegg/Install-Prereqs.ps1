@@ -158,7 +158,7 @@ function Find-Poppler {
     $g = Get-Command pdftoppm -ErrorAction SilentlyContinue
     if ($g) { return (Split-Path -Parent $g.Source) }
     $roots = @('C:\poppler*', (Join-Path $env:ProgramFiles 'poppler*'),
-               (Join-Path $env:LOCALAPPDATA 'AdAstra\tools\poppler*'),
+               (Join-Path $env:LOCALAPPDATA 'AdAstra\tools\poppler-25.07.0-0'),   # the final folder only: never a leftover poppler-...unpack-<stamp> from a failed unpack
                (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\oschwartz10612.Poppler*'))
     $hit = Find-FirstFile $roots 'pdftoppm.exe'
     if ($hit) { return $hit.DirectoryName }
@@ -189,19 +189,22 @@ function Find-VC {
 $script:PinFile = Join-Path $PSScriptRoot 'programs_pinned.json'
 $PopplerRoot = 'poppler-25.07.0'   # the folder inside Release-25.07.0-0.zip (read from the zip itself)
 $SavedInstall = @{
-    python      = @{ Kind = 'exe'; Args = @('/quiet', 'InstallAllUsers=0', 'Include_launcher=1', 'PrependPath=0') }   # per user, python.org's documented switches
-    python312   = @{ Kind = 'exe'; Args = @('/quiet', 'InstallAllUsers=0', 'Include_launcher=1', 'PrependPath=0') }
+    python      = @{ Kind = 'exe'; Args = @('/quiet', 'InstallAllUsers=0', 'Include_launcher=1', 'InstallLauncherAllUsers=0', 'PrependPath=0') }   # per user, python.org's documented switches
+    python312   = @{ Kind = 'exe'; Args = @('/quiet', 'InstallAllUsers=0', 'Include_launcher=1', 'InstallLauncherAllUsers=0', 'PrependPath=0') }
     git         = @{ Kind = 'exe'; Args = @('/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-') }                     # Inno Setup; Windows shows its security box
     gh          = @{ Kind = 'msi'; Args = @('/passive', '/norestart') }                                              # msiexec with a progress bar: Windows asks for the security box itself (/qn could not ask)
     vcredist    = @{ Kind = 'exe'; Args = @('/install', '/quiet', '/norestart') }                                    # Windows shows its security box
     poppler_bin = @{ Kind = 'zip'; Dir = (Join-Path $env:LOCALAPPDATA 'AdAstra\tools\poppler-25.07.0-0') }
 }
 function Get-ProgramPin([string]$Key) {
-    if (-not (Test-Path -LiteralPath $script:PinFile)) { return $null }
+    # Returns the pin, or a string naming why it cannot be used (the caller writes a FAIL row: this file is the one owner of
+    # these pins, so a missing, unreadable or malformed one is never a quiet reason to go to winget).
+    if (-not (Test-Path -LiteralPath $script:PinFile)) { return "$($script:PinFile) is missing" }
     try { $p = (Get-Content -LiteralPath $script:PinFile -Raw -Encoding UTF8 | ConvertFrom-Json).programs.$Key }
-    catch { return $null }
-    if ($p -and ($p.sha256 -match '^[0-9a-f]{64}$') -and $p.file_name) { return $p }
-    return $null
+    catch { return "$($script:PinFile) could not be read ($($_.Exception.Message))" }
+    if (-not $p) { return "$($script:PinFile) has no entry for $Key" }
+    if (($p.sha256 -notmatch '^[0-9a-f]{64}$') -or -not $p.file_name) { return "$($script:PinFile) entry $Key has no valid sha256 and file_name" }
+    return $p
 }
 function Expand-ZipUnderRoot([string]$Zip, [string]$To, [string]$Root) {
     # Same rules as Expand-MutoolZip: only entries under <Root>/, nothing may land outside $To, never overwrites a file.
@@ -225,13 +228,19 @@ function Expand-ZipUnderRoot([string]$Zip, [string]$To, [string]$Root) {
 function Install-FromSavedCopy([string]$Name, [string]$Key, [scriptblock]$Find) {
     $pin = Get-ProgramPin $Key
     $how = $SavedInstall[$Key]
-    if (-not $pin -or -not $how) { Say ("....  {0,-20} no pinned saved copy is listed for this program ({1}); using winget" -f $Name, $script:PinFile); return 'none' }
+    if ($pin -is [string]) { Row 'FAIL' $Name "the pinned saved copy cannot be used: $pin; nothing was run and winget was not tried"; return 'failed' }
+    if (-not $how) { Row 'FAIL' $Name "no saved-copy install steps are written for $Key; nothing was run and winget was not tried"; return 'failed' }
     $savedFile = Join-Path $InstallRoot ".adastra\kept\programs\$($pin.file_name)"
     if (-not (Test-Path -LiteralPath $savedFile)) {
         $py = Get-Command py -ErrorAction SilentlyContinue
         if (-not $py) { Say ("....  {0,-20} no saved copy at {1} and no Python yet to read the saved copies with; using winget" -f $Name, $savedFile); return 'none' }
         Say ("....  {0,-20} looking for {1} in the saved copies (home copy, then your private release)" -f $Name, $pin.file_name)
-        & py -3.13 -I (Join-Path $PSScriptRoot 'saved_copies.py') fetch $pin.sha256 $savedFile --name $pin.file_name --root $InstallRoot 2>&1 | ForEach-Object { Say ("      " + $_) }
+        $fetched = @(& py -3.13 -I (Join-Path $PSScriptRoot 'saved_copies.py') fetch $pin.sha256 $savedFile --name $pin.file_name --root $InstallRoot 2>&1 | ForEach-Object { "$_" })
+        foreach ($l in $fetched) { Say ("      " + $l) }
+        if (-not (Test-Path -LiteralPath $savedFile) -and ($fetched -match 'copy changed: |not enough disk: ')) {
+            # bytes WERE there but are not the pin (or there is no room): never a quiet fall to winget (R3b C2; Jake may choose WARN)
+            Row 'FAIL' $Name "a saved copy of $($pin.file_name) exists but could not be used (see the lines above: copy changed / not enough disk); nothing was run and winget was not tried"; return 'failed'
+        }
         if (-not (Test-Path -LiteralPath $savedFile)) { Say ("....  {0,-20} no saved copy of {1} could be read; using winget at the same pin" -f $Name, $pin.file_name); return 'none' }
     }
     $got = (Get-FileHash -LiteralPath $savedFile -Algorithm SHA256).Hash.ToLower()
@@ -240,6 +249,7 @@ function Install-FromSavedCopy([string]$Name, [string]$Key, [scriptblock]$Find) 
     if ($how.Kind -eq 'zip') {
         if (Test-Path -LiteralPath $how.Dir) { Row 'FAIL' $Name "$($how.Dir) already exists but the program was not found in it; left as it is"; return 'failed' }
         $unpackDir = "$($how.Dir).unpack-$stamp"
+        if (Test-Path -LiteralPath $unpackDir) { Row 'FAIL' $Name "$unpackDir already exists (a working folder from an earlier run); left as it is, not merged into"; return 'failed' }
         try { Expand-ZipUnderRoot $savedFile $unpackDir $PopplerRoot } catch { Row 'FAIL' $Name "could not unpack $savedFile to $unpackDir`: $($_.Exception.Message) (that working folder is left as it is; the next run uses a new one)"; return 'failed' }
         try { Rename-Item -LiteralPath $unpackDir -NewName (Split-Path -Leaf $how.Dir) -ErrorAction Stop } catch { Row 'FAIL' $Name "unpacked to $unpackDir but could not rename it to $($how.Dir)`: $($_.Exception.Message)"; return 'failed' }
     } else {
