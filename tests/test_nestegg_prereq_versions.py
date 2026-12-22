@@ -17,7 +17,7 @@ import pytest
 
 PS1 = Path(__file__).resolve().parents[1] / "tools" / "nestegg" / "Install-Prereqs.ps1"
 PROBE = r"""
-param([string]$Script, [string]$Have, [string]$Version, [string]$Pattern)
+param([string]$Script, [string]$Have, [string]$Version, [string]$Pattern, [string]$Minor = '')
 $errs = $null; $tok = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$tok, [ref]$errs)
 if ($errs.Count) { throw 'parse errors in Install-Prereqs.ps1' }
@@ -30,7 +30,7 @@ function Refresh-Path { }
 function winget { Write-Output 'WINGET-CALLED'; $global:LASTEXITCODE = 1 }
 $script:found = @{}; $DryRun = $true
 $find = { $Have }.GetNewClosure()
-if ($Pattern) { Ensure 'X' $find 'X.X' $Version @() '(n)' 'k' $Pattern } else { Ensure 'X' $find 'X.X' $Version @() '(n)' 'k' }
+if ($Pattern) { Ensure 'X' $find 'X.X' $Version @() '(n)' 'k' $Pattern $Minor } else { Ensure 'X' $find 'X.X' $Version @() '(n)' 'k' }
 """
 
 # (call-site name, text the Find function returns when the PINNED version is there)
@@ -45,43 +45,71 @@ def _pwsh() -> str | None:
     return os.environ.get("NESTEGG_TEST_PWSH") or shutil.which("pwsh")
 
 
-def _callsite(name: str) -> tuple[str, str]:
-    """(pinned version, HavePattern) from the real `Ensure '<name>' ...` line."""
+def _callsite(name: str) -> tuple[str, str, str]:
+    """(pinned version, HavePattern, MinorPattern) from the real `Ensure '<name>' ...` line."""
     line = next(ln for ln in PS1.read_text(encoding="utf-8").splitlines() if ln.strip().startswith(f"Ensure '{name}'"))
     quoted = re.findall(r"'([^']*)'", line)
     version = next(q for q in quoted if re.fullmatch(r"\d+(\.\d+)+", q))
-    return version, quoted[-1] if quoted[-1] != version and "{V}" in quoted[-1] else ""
+    have = next((q for q in quoted if "{V}" in q), "")
+    minor = next((q for q in quoted if "{M}" in q), "")
+    return version, have, minor
 
 
-def _run(tmp_path: Path, have: str, version: str, pattern: str) -> str:
+def _run(tmp_path: Path, have: str, version: str, pattern: str, minor: str = "") -> str:
     probe = tmp_path / "probe.ps1"
     probe.write_text(PROBE, encoding="utf-8")
     r = subprocess.run([_pwsh(), "-NoProfile", "-File", str(probe), "-Script", str(PS1), "-Have", have, "-Version", version,
-                        "-Pattern", pattern], capture_output=True, text=True, timeout=120)
+                        "-Pattern", pattern, "-Minor", minor], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
     return r.stdout
 
 
 @pytest.mark.parametrize("name,shape", TOOLS)
 def test_every_pinned_program_call_site_carries_a_version_pattern(name: str, shape: str) -> None:
-    """Static, never skipped: the four tightened call sites pass a pattern, or this tightening was silently undone."""
-    version, pattern = _callsite(name)
+    """Static, never skipped: the three checked call sites pass a pattern, or this check was silently undone."""
+    version, pattern, _ = _callsite(name)
     assert pattern and "{V}" in pattern, f"{name}: no version pattern at the Ensure call site"
     assert re.search(pattern.replace("{V}", re.escape(version)), shape.format(v=version)), f"{name}: pattern does not match its own pinned output"
 
 
+@pytest.mark.parametrize("name", ["Python 3.13", "Python 3.12"])
+def test_python_call_sites_carry_a_same_minor_floor(name: str) -> None:
+    version, _, minor = _callsite(name)
+    assert minor and "{M}" in minor, f"{name}: the same-minor floor is missing"
+
+
 @pytest.mark.skipif(_pwsh() is None, reason="needs a pwsh to run the real Ensure function")
 @pytest.mark.parametrize("name,shape", TOOLS)
-def test_a_present_program_at_another_version_fails_and_the_pinned_one_passes(tmp_path: Path, name: str, shape: str) -> None:
-    version, pattern = _callsite(name)
+def test_a_present_program_at_another_version_warns_and_the_pinned_one_passes(tmp_path: Path, name: str, shape: str) -> None:
+    version, pattern, minor = _callsite(name)
     head, last = version.rsplit(".", 1)
-    wrong = shape.format(v=f"{head}.{int(last) + 1}")                  # same line, the next patch
-    assert _run(tmp_path, wrong, version, pattern).strip() == "ROW FAIL", f"{name}: a wrong version must FAIL"
-    assert _run(tmp_path, shape.format(v=version), version, pattern).strip() == "ROW PASS", f"{name}: the pinned version must PASS"
-    assert _run(tmp_path, shape.format(v=f"{version}9"), version, pattern).strip() == "ROW FAIL", f"{name}: 9 appended is not the pin"
+    for wrong in (shape.format(v=f"{head}.{int(last) + 1}"), shape.format(v=f"{version}9")):
+        out = _run(tmp_path, wrong, version, pattern, minor).strip()
+        assert out.startswith("ROW WARN"), f"{name}: another patch/version must WARN, never PASS or FAIL: {out}"
+    assert _run(tmp_path, shape.format(v=version), version, pattern, minor).strip() == "ROW PASS", f"{name}: the pinned version must PASS"
+
+
+@pytest.mark.skipif(_pwsh() is None, reason="needs a pwsh to run the real Ensure function")
+@pytest.mark.parametrize("name,shape", [t for t in TOOLS if t[0].startswith("Python")])
+def test_a_python_of_another_minor_is_a_fail(tmp_path: Path, name: str, shape: str) -> None:
+    version, pattern, minor = _callsite(name)
+    major, mn, _ = version.split(".")
+    other = shape.format(v=f"{major}.{int(mn) + 1}.0")
+    assert _run(tmp_path, other, version, pattern, minor).strip() == "ROW FAIL", f"{name}: another minor must FAIL"
+
+
+@pytest.mark.skipif(_pwsh() is None, reason="needs a pwsh to run the real Ensure function")
+def test_340s_real_readings(tmp_path: Path) -> None:
+    """The PC lane's live read of 340 (12/22 about 11:58 PM CT): Python 3.13.12, Python 3.12.10, git 2.55.0.windows.4."""
+    v, p, m = _callsite("Python 3.13")
+    assert _run(tmp_path, r"C:\Program Files\Python313\python.exe (3.13.12)", v, p, m).strip().startswith("ROW WARN")
+    v, p, m = _callsite("Python 3.12")
+    assert _run(tmp_path, r"C:\Users\x\AppData\Local\Programs\Python\Python312\python.exe (3.12.10)", v, p, m).strip() == "ROW PASS"
+    v, p, m = _callsite("Git")
+    assert _run(tmp_path, "git version 2.55.0.windows.4", v, p, m).strip().startswith("ROW WARN")
 
 
 @pytest.mark.skipif(_pwsh() is None, reason="needs a pwsh to run the real Ensure function")
 def test_negative_control_without_a_pattern_the_old_rule_passes_any_version(tmp_path: Path) -> None:
-    """Shows the harness can see a PASS: with no pattern (Poppler / VC++ today) a wrong version still passes."""
+    """Shows the harness can see a PASS: with no pattern (Poppler / VC++ / gh today) a wrong version still passes."""
     assert _run(tmp_path, "git version 1.0.0.windows.1", "2.56.1", "").strip() == "ROW PASS"
