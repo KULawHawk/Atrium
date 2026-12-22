@@ -387,6 +387,8 @@ def shortcuts(rep: Report, lay: Layout, starts: dict[str, Path], desktop: bool, 
             continue
         if lnk.exists() and str(lnk) not in owned:
             rep.row("WARN", label, f"{lnk} already exists and is not this installer's; left untouched")
+            made.append({"kind": kind, "path": str(lnk), "target": str(target), "managed": False, "left_untouched": True,
+                         "note": "the user's own shortcut, left alone; doctor only checks that it still exists"})
             continue
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -455,6 +457,8 @@ def write_inventory(rep: Report, lay: Layout, old: dict | None, made: list[dict]
                        "pins_sha256": hashlib.sha256(fc.PINS.read_bytes()).hexdigest() if fc.PINS.is_file() else None},
            "repos": repos, "parts": parts,
            "launchers": {n: str(p) for n, p in starts.items()},
+           "expected_shortcuts": sorted({t["path"] for t in touch if isinstance(t, dict) and t.get("path")
+                                         and (t.get("left_untouched") or (t.get("managed") and t.get("kind") in ("start_menu_shortcut", "desktop_shortcut")))}),
            "external_touchpoints": touch}
     if dry:
         rep.row("TODO", "install inventory", f"would write {lay.inventory} ({len(touch)} touchpoints outside the install folder)")
@@ -686,10 +690,41 @@ def doctor(rep: Report, lay: Layout, shell=None) -> None:
         rep.row("FAIL", "install inventory", f"{lay.inventory}: schema_version must be {INVENTORY_SCHEMA}")
     else:
         bad = 0
-        if not any(isinstance(t, dict) and t.get("managed") for t in inv.get("external_touchpoints", [])):
-            # nothing examined is not a pass: an inventory that lost its entries would hide every missing shortcut
-            rep.row("FAIL", "install inventory", f"{lay.inventory} lists no managed touchpoints, so nothing was checked (run the installer again)")
-            bad += 1
+        tps = [t for t in inv.get("external_touchpoints", []) if isinstance(t, dict)]
+        n_managed = sum(1 for t in tps if t.get("managed"))
+        # Every left-alone record (a user's own shortcut finish did not touch) is checked on its own: well formed
+        # (left_untouched exactly true, a non-empty string path) and still on disk. A bad or vanished one is a FAIL.
+        left = [t for t in inv.get("external_touchpoints", []) if isinstance(t, dict) and "left_untouched" in t]
+        left_ok = []
+        for t in left:
+            path = t.get("path")
+            if t.get("left_untouched") is not True or not isinstance(path, str) or not path.strip():
+                rep.row("FAIL", "left-alone shortcut", f"an inventory record is not well formed: {t!r} (run the installer again)")
+                bad += 1
+            elif not Path(path).exists():
+                rep.row("FAIL", "left-alone shortcut", f"{path} was left alone as the user's own and is now missing (run the installer again to put a shortcut back)")
+                bad += 1
+            else:
+                left_ok.append(path)
+        # finish writes the list of shortcuts it expects (made, or found already there). Each must exist and be accounted for
+        # by a managed record or a well-formed left-alone record, so a record alone never excuses a missing shortcut.
+        exp = inv.get("expected_shortcuts")
+        accounted = {t.get("path") for t in tps if t.get("managed")} | set(left_ok)
+        if isinstance(exp, list):
+            for e in exp:
+                if not isinstance(e, str) or not e.strip():
+                    rep.row("FAIL", "install inventory", f"expected_shortcuts holds a bad entry: {e!r} (run the installer again)")
+                    bad += 1
+                elif e not in accounted:
+                    rep.row("FAIL", "install inventory", f"{e} is an expected shortcut with no record of it (run the installer again)")
+                    bad += 1
+        if n_managed == 0:
+            # nothing examined is not a pass. The one legitimate zero: every expected shortcut already existed as the user's own
+            if not (isinstance(exp, list) and exp and left_ok):
+                rep.row("FAIL", "install inventory", f"{lay.inventory} lists no managed touchpoints, so nothing was checked (run the installer again)")
+                bad += 1
+            else:
+                rep.row("INFO", "install inventory", f"no managed touchpoints: {len(left_ok)} shortcut(s) already existed as the user's own and were left untouched")
         for t in inv.get("external_touchpoints", []):
             if not isinstance(t, dict) or not t.get("managed"):
                 continue
@@ -702,8 +737,10 @@ def doctor(rep: Report, lay: Layout, shell=None) -> None:
                 rep.row("FAIL", t.get("kind", "touchpoint"), f"{p} points at {tgt}, which is missing")
                 bad += 1
         if not bad:
-            n = sum(1 for t in inv.get("external_touchpoints", []) if isinstance(t, dict) and t.get("managed"))
-            rep.row("PASS", "install inventory", f"{n} managed touchpoints present and pointing at files that exist")
+            if n_managed:
+                rep.row("PASS", "install inventory", f"{n_managed} managed touchpoints present and pointing at files that exist")
+            else:
+                rep.row("PASS", "install inventory", f"{len(left_ok)} shortcut(s) the user already had are present and were left alone; finish made none")
     print("--- start-up")
     core_startup(rep, lay, False)
 
