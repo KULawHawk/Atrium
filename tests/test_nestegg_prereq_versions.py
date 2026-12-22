@@ -3,7 +3,7 @@ and left as it is (the Tesseract rule), never a silent PASS. Runs the REAL Ensur
 program stubbed; the call-site pattern and pinned version are read from the script, not copied here.
 
 Honest limit: this proves the comparison logic on text shaped like each tool's output. It does not prove the exact text a real
-Windows Git / gh / Python prints (NOT CHECKED on Windows), and Poppler and the VC++ runtime are deliberately not tightened."""
+Windows Git / gh / Python prints (NOT CHECKED on Windows), and Poppler, the VC++ runtime and the GitHub CLI are deliberately not tightened. gh is left out because real evidence (Atrium #162, CI run 50984128085) showed a Windows runner at gh 2.107.0 against the pin 2.104.0: gh self-updates, and a newer gh is harmless here, so FAIL would be a false alarm."""
 
 from __future__ import annotations
 
@@ -38,7 +38,6 @@ TOOLS = [
     ("Python 3.13", r"C:\Users\x\AppData\Local\Programs\Python\Python313\python.exe ({v})"),
     ("Python 3.12", r"C:\Users\x\AppData\Local\Programs\Python\Python312\python.exe ({v})"),
     ("Git", "git version {v}.windows.1"),
-    ("GitHub CLI", "gh version {v} (2026-12-01)"),
 ]
 
 
