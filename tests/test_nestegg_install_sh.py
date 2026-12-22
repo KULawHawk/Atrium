@@ -39,10 +39,10 @@ def _kit(tmp_path: Path, fetch_rc: int, parts_rc: int, tools=("git", "gh", "tess
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     for t in tools:
-        (bin_ / t).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_ / t).write_text("#!/bin/sh\necho 'stub 1.2.3'\nexit 0\n", encoding="utf-8")  # a program that runs prints a version
         (bin_ / t).chmod(0o755)
     (bin_ / "python3.13").symlink_to(sys.executable)
-    for t in ("awk", "dirname", "uname"):  # PATH is this folder only, so a program on the test machine cannot answer
+    for t in ("awk", "dirname", "uname", "head", "tr", "grep"):  # PATH is this folder only, so a program on the test machine cannot answer
         (bin_ / t).symlink_to(shutil.which(t))
     (bin_ / "df").write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\n"
                              "echo 'fake 999999999 1 524288000 1% /'\n", encoding="utf-8")  # 500 GB free
@@ -101,3 +101,14 @@ def test_an_unreadable_parts_json_fails_phase_1(tmp_path: Path) -> None:
         rc, out = _run(kit, bin_, "--src", str(src))
         assert rc == 1 and any(x.startswith("FAIL  parts.json") for x in out), (body, out)
         assert "NESTEGG-PREREQS: PASS" not in out and not any(x.startswith(("FETCH", "PARTS")) for x in out)
+
+
+def test_a_program_on_path_that_cannot_run_fails_phase_1(tmp_path: Path) -> None:
+    """Found on PATH is not working: a tesseract that dies on a missing shared library must not read PASS."""
+    kit, bin_, src = _kit(tmp_path, 0, 0)
+    (bin_ / "tesseract").write_text("#!/bin/sh\necho 'tesseract: error while loading shared libraries: libtesseract.so.5' >&2\nexit 127\n",
+                                    encoding="utf-8")
+    rc, out = _run(kit, bin_, "--src", str(src))
+    assert rc == 1 and any(x.startswith("FAIL") and "Tesseract OCR" in x for x in out), out
+    assert out[-1].startswith("NESTEGG-INSTALL: FAIL - phase 1 ended"), out
+    assert not any(x.startswith("FETCH") or x.startswith("PARTS") for x in out)
