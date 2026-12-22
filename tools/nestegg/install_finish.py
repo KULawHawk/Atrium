@@ -686,6 +686,10 @@ def doctor(rep: Report, lay: Layout, shell=None) -> None:
         rep.row("FAIL", "install inventory", f"{lay.inventory}: schema_version must be {INVENTORY_SCHEMA}")
     else:
         bad = 0
+        if not any(isinstance(t, dict) and t.get("managed") for t in inv.get("external_touchpoints", [])):
+            # nothing examined is not a pass: an inventory that lost its entries would hide every missing shortcut
+            rep.row("FAIL", "install inventory", f"{lay.inventory} lists no managed touchpoints, so nothing was checked (run the installer again)")
+            bad += 1
         for t in inv.get("external_touchpoints", []):
             if not isinstance(t, dict) or not t.get("managed"):
                 continue
