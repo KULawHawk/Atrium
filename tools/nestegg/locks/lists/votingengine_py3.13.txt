@@ -21,9 +21,11 @@ langdetect==1.0.9
 narwhals==2.29.0
 numpy==2.5.4
 opentelemetry-api==1.45.2
+packaging==26.3
 pdfminer-six==20260107
 pdfplumber==0.11.11
 pillow==13.0.0
+psutil==7.2.2
 pycparser==3.12
 pydantic==2.14.4
 pydantic-core==2.50.5
