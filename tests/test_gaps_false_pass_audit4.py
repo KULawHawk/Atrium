@@ -113,3 +113,12 @@ def test_own_tests_that_were_all_skipped_are_not_a_pass(tmp_path, monkeypatch):
 def test_own_tests_control_passed_with_some_skips_still_pass(tmp_path, monkeypatch):
     rep = _own_tests(tmp_path, monkeypatch, "======= 40 passed, 1 skipped in 2.30s =======")
     assert rep.passes == 1 and rep.fails == 0
+
+
+def test_check_adastra_tesseract_that_gives_no_version_is_a_gap_not_a_pass():
+    """Static (no PowerShell here): a tesseract.exe that is present but answers nothing to --version must not read PASS."""
+    text = (NEST / "Check-AdAstra.ps1").read_text(encoding="utf-8")
+    block = text.split("# --- Tesseract", 1)[1].split("function Find-FirstFile", 1)[0]
+    assert "Row 'PASS' 'Tesseract' (\"{0} ({1})\" -f $tv, $tessExe)" in block
+    assert "if ($tv) { Row 'PASS' 'Tesseract'" in block and "Row 'GAP' 'Tesseract'" in block
+    assert block.count("Try-Cmd") >= 2, "the PATH branch must read the version too"
