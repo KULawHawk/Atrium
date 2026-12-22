@@ -90,11 +90,11 @@ def inst(tmp_path: Path, monkeypatch):
         "#!/bin/sh\n"
         'if [ "$3" = "conclave_workbench" ]; then\n'
         '  [ "$CONCLAVE_WORKBENCH_SMOKE" = "1" ] && [ "$QT_QPA_PLATFORM" = "offscreen" ] || exit 9\n'
-        '  [ -n "$FAKE_WB_SLEEP" ] && sleep "$FAKE_WB_SLEEP"\n'
-        '  [ -n "$FAKE_WB_RC" ] && { echo "boom from the workbench" >&2; exit "$FAKE_WB_RC"; }\n'
+        '  [ -n "$ADASTRA_FAKE_WB_SLEEP" ] && sleep "$ADASTRA_FAKE_WB_SLEEP"\n'
+        '  [ -n "$ADASTRA_FAKE_WB_RC" ] && { echo "boom from the workbench" >&2; exit "$ADASTRA_FAKE_WB_RC"; }\n'
         "  exit 0\n"
         "fi\n"
-        '[ -n "$FAKE_NO_SWITCHES" ] && { echo "ModuleNotFoundError: conclave" >&2; exit 1; }\n'
+        '[ -n "$ADASTRA_FAKE_NO_SWITCHES" ] && { echo "ModuleNotFoundError: conclave" >&2; exit 1; }\n'
         f"echo '{{\"keys\": {{\"HtrQwen\": \"readers_on.htrqwen\", \"GlmOcr\": \"readers_on.glmocr\", "
         f"\"HtrHosted\": \"readers_on.htrhosted\"}}, \"path\": \"{settings}\"}}'\n",
         encoding="utf-8")
@@ -244,7 +244,7 @@ def test_bad_choices_change_no_switch(inst, capsys, names, needle) -> None:
 
 def test_ticked_reader_with_no_switch_list_is_a_fail_not_silence(inst, monkeypatch, capsys) -> None:
     m, lay, settings, shell, tmp = inst
-    monkeypatch.setenv("FAKE_NO_SWITCHES", "1")
+    monkeypatch.setenv("ADASTRA_FAKE_NO_SWITCHES", "1")
     rc = m.main(["finish", "--root", str(lay.root), "--choices", str(_choices(tmp, ["HtrQwen"]))])
     out = capsys.readouterr().out
     assert rc == 1 and "were NOT turned on: htrqwen" in out and not settings.exists()
@@ -282,8 +282,8 @@ def test_someone_elses_shortcut_is_left_alone_but_our_own_is_renewed(inst, capsy
     assert len(list(lay.meta.glob("install_inventory.json.kept-*"))) == 1  # the previous inventory is kept
 
 
-@pytest.mark.parametrize("envset,needle", [({"FAKE_WB_RC": "3"}, "exited 3: boom from the workbench"),
-                                           ({"FAKE_WB_SLEEP": "5"}, "hang guard")])
+@pytest.mark.parametrize("envset,needle", [({"ADASTRA_FAKE_WB_RC": "3"}, "exited 3: boom from the workbench"),
+                                           ({"ADASTRA_FAKE_WB_SLEEP": "5"}, "hang guard")])
 def test_core_startup_failure_and_hang_are_fails(inst, monkeypatch, capsys, envset, needle) -> None:
     m, lay, settings, shell, tmp = inst
     for k, v in envset.items():
@@ -372,7 +372,7 @@ def test_readers_on_list_and_readers_listing(inst, capsys) -> None:
 
 def test_readers_listing_fails_loudly_without_the_installed_conclave(inst, monkeypatch, capsys) -> None:
     m, lay, settings, shell, tmp = inst
-    monkeypatch.setenv("FAKE_NO_SWITCHES", "1")
+    monkeypatch.setenv("ADASTRA_FAKE_NO_SWITCHES", "1")
     assert m.main(["readers", "--root", str(lay.root)]) == 1
     assert capsys.readouterr().out.startswith("NESTEGG-READERS: FAIL")
 

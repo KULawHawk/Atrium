@@ -74,7 +74,9 @@ def test_no_secret_reads_or_settings_changes() -> None:
                 "os.environ[\"PATH\"]", "trust_remote_code"):
         assert bad not in src, bad
     # the offline switch is set only in the child process's own copy of the environment
-    assert "dict(os.environ, HF_HUB_OFFLINE=\"1\"" in src
+    # (an allow-list copy since the child-environment audit of 12/22: the whole environment is no longer handed on)
+    assert "ce.child_env(\"local\", {\"HF_HUB_OFFLINE\": \"1\"" in src
+    assert "dict(os.environ" not in src
     assert "os.environ[\"HF_HUB_OFFLINE\"]" not in src
 
 

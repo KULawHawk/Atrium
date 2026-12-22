@@ -2809,9 +2809,10 @@ def test_the_no_implicit_token_switch_survives_the_key_strip_by_exact_name_and_v
     m = _mod()
     sw = "HF_HUB_DISABLE_IMPLICIT_TOKEN"
     assert m.strip_key_vars({sw: "1", "PATH": "p"}) == {sw: "1", "PATH": "p"}
-    assert m.strip_key_vars({sw.lower(): "1"}) == {sw.lower(): "1"}                  # Windows names are case-insensitive
-    assert m.strip_key_vars({sw: "0", "PATH": "p"}) == {"PATH": "p"}                  # any other value: gone
-    assert m.strip_key_vars({sw: "", sw + "_EXTRA": "1", "X" + sw: "1", "HF_TOKEN": "1"}) == {}
+    if os.name == "nt":
+        assert m.strip_key_vars({sw.lower(): "1"}) == {sw.lower(): "1"}              # Windows names are case-insensitive
+    assert m.strip_key_vars({sw: "0", "PATH": "p"}) == {sw: "0", "PATH": "p"}         # 4C: the strip keeps the exact name; the child env then FORCES the value (below)
+    assert m.strip_key_vars({sw + "_EXTRA": "1", "X" + sw: "1", "HF_TOKEN": "1"}) == {}
     monkeypatch.setenv(sw, "1")
     monkeypatch.setenv("HF_TOKEN", "x")
     assert m.pytest_env()[sw] == "1" and "HF_TOKEN" not in m.pytest_env()           # a part's tests keep the switch
@@ -2820,4 +2821,4 @@ def test_the_no_implicit_token_switch_survives_the_key_strip_by_exact_name_and_v
     assert m.run([sys.executable, "-c", probe], log) == 0                            # run() children keep it too
     assert log.read_text(encoding="utf-8").strip().endswith("1/clean")
     monkeypatch.setenv(sw, "0")
-    assert sw not in m.pytest_env()
+    assert m.pytest_env()[sw] == "1"                                                  # an inherited value is never used: we set 1

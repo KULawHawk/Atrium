@@ -45,6 +45,18 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+
+def _child_env_mod():
+    """child_env.py, loaded by path (python -I keeps this folder off sys.path). One rule for every child's environment."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("nestegg_child_env", HERE / "child_env.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ce = _child_env_mod()
 PINS = HERE / "release_pins.json"
 REPO_DIRS = ("Conclave", "locutus", "sequoia", "obsidian", "atrium")  # the folder names Install-AdAstra.ps1 expects
 GITHUB = "https://github.com"  # one place, so tests can point the fetch at local repos
@@ -143,7 +155,11 @@ def git(args: list[str], cwd: Path | None = None, extra_c: list[str] | None = No
     for c in extra_c or []:
         cmd += ["-c", c]
     cmd += args
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")  # never a hidden password prompt; a missing sign-in is a FAIL row
+    # Allow-list (child_env.py). Only a call that names gh as its credential helper (the clone and the fetch from GitHub)
+    # gets the GitHub CLI's own credential names; every other git command (rev-parse, status, checkout, a clone from a
+    # local bundle ...) gets none.
+    tier = "github" if GH_CRED in (extra_c or []) else "local"
+    env = ce.child_env(tier, dict(GIT_TERMINAL_PROMPT="0"))  # never a hidden password prompt; a missing sign-in is a FAIL row
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
 
 

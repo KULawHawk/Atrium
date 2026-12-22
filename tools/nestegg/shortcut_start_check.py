@@ -189,7 +189,7 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
     except OSError as exc:
         fail("process list", str(exc))
         return first[0]
-    env = dict(os.environ, **{INSTANCE_ENV: f"adastra-shortcut-check-{os.getpid()}", "PYTHONUTF8": "1"})
+    env = fin.ip.local_env({INSTANCE_ENV: f"adastra-shortcut-check-{os.getpid()}", "PYTHONUTF8": "1"})  # allow-list (child_env.py)
     env.pop("PYTHONPATH", None)
     try:
         procs.launch(tgt, env)

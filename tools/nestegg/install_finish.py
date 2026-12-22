@@ -153,7 +153,7 @@ class WindowsShell:
         if why:
             return subprocess.CompletedProcess([exe], 1, stdout="", stderr=why)
         return subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", script],
-                              capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=120)
+                              capture_output=True, text=True, env=ip.local_env(env), timeout=120)  # allow-list; the shortcut values ride as extras
 
     def folders(self) -> tuple[Path, Path]:
         if not WIN:
@@ -211,7 +211,7 @@ def switch_names(lay: Layout) -> tuple[dict | None, str | None]:
     py = lay.env_py("workbench")
     if not py.exists():
         return None, f"the workbench environment is not built ({py})"
-    r = subprocess.run([str(py), "-I", "-c", _SWITCH_QUERY], capture_output=True, text=True)
+    r = subprocess.run([str(py), "-I", "-c", _SWITCH_QUERY], env=ip.local_env(), capture_output=True, text=True)
     try:
         ans = json.loads(r.stdout.strip().splitlines()[-1])
         assert isinstance(ans.get("keys"), dict) and isinstance(ans.get("path"), str)
@@ -425,7 +425,7 @@ def interpreter_touchpoints(found: dict) -> list[dict]:
             continue
         ver = None
         try:
-            r = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60)
+            r = subprocess.run([path, "--version"], env=ip.local_env(), capture_output=True, text=True, timeout=60)
             ver = (r.stdout or r.stderr).strip().removeprefix("Python ").strip() or None
         except (OSError, subprocess.SubprocessError):
             pass
@@ -574,8 +574,10 @@ def core_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIMEO
     if not py.exists():
         rep.row("FAIL", label, f"the workbench environment is not built ({py})")
         return
-    env = dict(os.environ, CONCLAVE_WORKBENCH_SMOKE="1", QT_QPA_PLATFORM="offscreen",
-               CONCLAVE_WORKBENCH_INSTANCE_KEY=f"adastra-startup-check-{os.getpid()}", PYTHONUTF8="1")
+    # allow-list (child_env.py): the app's output is captured and shown on FAIL, so no key-named variable may reach it.
+    # The instance name below is ours (a process id), not an inherited value; its NAME only looks like a key.
+    env = ip.local_env({"CONCLAVE_WORKBENCH_SMOKE": "1", "QT_QPA_PLATFORM": "offscreen",
+                        "CONCLAVE_WORKBENCH_INSTANCE_KEY": f"adastra-startup-check-{os.getpid()}", "PYTHONUTF8": "1"})
     env.pop("PYTHONPATH", None)
     found = prereq_paths(lay)
     extra = [found[k] for k in ("tesseract_dir", "poppler_bin", "mutool_dir") if found.get(k)]

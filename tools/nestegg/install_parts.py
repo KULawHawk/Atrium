@@ -105,7 +105,7 @@ def base_python(ver: str) -> list[str] | None:
     cands = [["py", f"-{ver}"]] if WIN else [[f"python{ver}"]]
     for c in cands:
         try:
-            r = subprocess.run(c + ["-c", "import sys; print(sys.version_info[:2])"], capture_output=True, text=True)
+            r = subprocess.run(c + ["-c", "import sys; print(sys.version_info[:2])"], env=local_env(), capture_output=True, text=True)
         except OSError:
             continue
         if r.returncode == 0 and r.stdout.strip() == str(tuple(int(x) for x in ver.split("."))):
@@ -121,21 +121,58 @@ def pytest_cmd(py, noqt: list[str]) -> list:
 
 # Key-named variables never reach a child (R3b IN-11 v6h B1, SEC-1/SEC-6): a part's tests and pip inherit this process's
 # environment, and live_api suites at the pinned Conclave commit call the hosted API whenever the Anthropic key variable is set.
-# Same name pattern as the launcher's key check (IN11_RUN.ps1) and RUN_WITH_ALLOWLIST_ENV rev3.
-KEY_LIKE = re.compile(r"(?i)(^|[_\-.])(KEY|KEYS|TOKEN|SECRET|PASSWORD|PASSWD|PIN|PAT|CREDENTIAL|CREDENTIALS|AUTH|COOKIE|SESSION|SAS|PRIVATE)($|[_\-.])|APIKEY|ACCESSKEY|TOKEN|SECRET|PASSW|CREDENTIAL")
+# The rule lives in child_env.py (loaded by path: this file runs with python -I), shared by every installer file, so the
+# children started directly (probes, the Workbench start-up, PowerShell, git, gh) follow it too, not only pytest_env and run().
+def _load_child_env():
+    spec = importlib.util.spec_from_file_location("nestegg_child_env", HERE / "child_env.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-# The one exact-name exception to the key-name rule: huggingface_hub's "send no token from the default folder" switch contains the
-# word TOKEN but is not a key (IN-11 v6l, R3j). Exact name only (never a pattern: a longer or different name is still stripped),
-# and only the value "1" survives, so nothing else can ride through under that name.
-HF_NO_IMPLICIT_TOKEN = "HF_HUB_DISABLE_IMPLICIT_TOKEN"
+ce = _load_child_env()
+KEY_LIKE = ce.KEY_LIKE
+strip_key_vars = ce.strip_key_vars
+child_env = ce.child_env
 
 
-def strip_key_vars(env: dict[str, str]) -> dict[str, str]:
-    """A copy of ``env`` without any key-named variable. Names are matched, values never read or printed (the one exception
-    keeps HF_HUB_DISABLE_IMPLICIT_TOKEN, by exact name, only with the value 1)."""
-    return {k: v for k, v in env.items()
-            if (k.upper() == HF_NO_IMPLICIT_TOKEN and v == "1") or (k.upper() != HF_NO_IMPLICIT_TOKEN and not KEY_LIKE.search(k))}
+_MANIFEST_NAMES: dict[tuple, frozenset[str]] = {}
+
+
+def manifest_env_names() -> frozenset[str]:
+    """The variable NAMES models_pinned.json gives for a reader's own model folder (local_dir.env). The installer reads
+    them to find the folder, so a reader's own check, run as a child, must see the same ones or the two would look in
+    different places (the IN-11 v6j false OK, the other way round). An unreadable manifest names none: its own row FAILs."""
+    path = HERE / "models_pinned.json"
+    try:
+        key = (str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return frozenset()
+    if key not in _MANIFEST_NAMES:
+        names: set[str] = set()
+
+        def walk(node) -> None:
+            if isinstance(node, dict):
+                ld = node.get("local_dir")
+                if isinstance(ld, dict) and isinstance(ld.get("env"), str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ld["env"]):
+                    names.add(ld["env"])
+                for v in node.values():
+                    walk(v)
+            elif isinstance(node, list):
+                for v in node:
+                    walk(v)
+        try:
+            walk(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            names = set()
+        _MANIFEST_NAMES.clear()
+        _MANIFEST_NAMES[key] = frozenset(names)
+    return _MANIFEST_NAMES[key]
+
+
+def local_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """The allow-list environment for a child that needs no network and no credential (a probe, pip check, a self-test)."""
+    return ce.child_env("local", extra, also=manifest_env_names())
 
 
 def pytest_env(root: Path | None = None) -> dict[str, str]:
@@ -143,7 +180,7 @@ def pytest_env(root: Path | None = None) -> dict[str, str]:
     On an install volume that cannot make symlinks (exFAT) the test run's temp folder moves to the system temp folder,
     so a test that makes a symlink meets the real answer of a volume that can (IN-11 v6f: apexbridge's marker test died
     with WinError 1 on E:); where the system volume refuses too, that test fails honestly with the system's own error."""
-    env = strip_key_vars(dict(os.environ))
+    env = ce.no_implicit_token(strip_key_vars(dict(os.environ)))
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(HERE / "guards"), env.get("PYTHONPATH", "")) if p)
     env["PYTHONFAULTHANDLER"] = "1"  # a hard crash prints the Python stack into the log
     if root is not None and WIN and _volume_without_symlinks(root):
@@ -174,7 +211,7 @@ def run(cmd: list[str], log: Path, cwd: Path | None = None, env: dict | None = N
         fh.flush()
         try:
             return subprocess.run(list(map(str, cmd)), stdout=fh, stderr=subprocess.STDOUT, cwd=cwd,
-                                  env=strip_key_vars(dict(os.environ) if env is None else dict(env)),
+                                  env=ce.no_implicit_token(strip_key_vars(dict(os.environ) if env is None else dict(env))),
                                   **({"creationflags": flags} if flags else {})).returncode
         except OSError as exc:  # a missing program is a named FAIL upstream, never a crash
             fh.write(f"could not start: {exc}\n")
@@ -183,7 +220,7 @@ def run(cmd: list[str], log: Path, cwd: Path | None = None, env: dict | None = N
 
 def has_nvidia() -> bool:
     exe = shutil.which("nvidia-smi")
-    return bool(exe) and subprocess.run([exe], capture_output=True).returncode == 0
+    return bool(exe) and subprocess.run([exe], env=local_env(), capture_output=True).returncode == 0
 
 
 def free_gb(path: Path) -> float:
@@ -495,7 +532,7 @@ def _test_env(rep: Report, part: dict, repo: Path, envs: Path, log: Path, done: 
         rep.row("FAIL", name, f"{done}; its locked test environment could not be installed (see {log})")
         shutil.rmtree(env, ignore_errors=True)
         return None
-    chk = subprocess.run([py, "-m", "pip", "check"], capture_output=True, text=True)
+    chk = subprocess.run([py, "-m", "pip", "check"], env=local_env(), capture_output=True, text=True)
     if chk.returncode:
         rep.row("FAIL", name, f"{done}; its test environment fails pip check: {(chk.stdout or chk.stderr).strip()[:200]}")
         shutil.rmtree(env, ignore_errors=True)
@@ -575,7 +612,7 @@ def target_tags(py: Path) -> list[str] | None:
     extra is installed). None if they cannot be read: the saved copies are then not used for that environment."""
     try:
         r = subprocess.run([str(py), "-I", "-c", "from pip._vendor.packaging.tags import sys_tags\n"
-                            "print('\\n'.join(str(t) for t in sys_tags()))"], capture_output=True, text=True)
+                            "print('\\n'.join(str(t) for t in sys_tags()))"], env=local_env(), capture_output=True, text=True)
     except OSError:
         return None
     tags = [t.strip() for t in r.stdout.splitlines() if t.strip()] if r.returncode == 0 else []
@@ -834,13 +871,13 @@ def _build_env(rep: Report, part: dict, src: Path, envs: Path, env: Path, log: P
         return False
     if not model_wheels_before_check(rep, part, envs, py, log):
         return False
-    chk = subprocess.run([py, "-m", "pip", "check"], capture_output=True, text=True)
+    chk = subprocess.run([py, "-m", "pip", "check"], env=local_env(), capture_output=True, text=True)
     if chk.returncode:
         for ln in (chk.stdout or chk.stderr).strip().splitlines():
             rep.row("FAIL", f"{name} pip check", ln)
         return False
     for mod in part.get("must_import", []):  # a library the part reaches lazily (the probe may not see it in code)
-        r = subprocess.run([py, "-I", "-c", f"import {mod}"], capture_output=True, text=True)
+        r = subprocess.run([py, "-I", "-c", f"import {mod}"], env=local_env(), capture_output=True, text=True)
         if r.returncode:
             rep.row("FAIL", f"{name} import", f"{mod} does not import: {(r.stderr or '').strip().splitlines()[-1:]}")
             return False
@@ -1098,7 +1135,7 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
     for mod, why in sorted(hold.items()):
         rep.row("HOLD", f"{part['name']} {mod}", why)
     r = subprocess.run([py, "-I", "-c", PROBE, ",".join(pkgs), ",".join(third), ",".join(sorted(not_reached))],
-                       capture_output=True, text=True)
+                       env=local_env(), capture_output=True, text=True)
     try:
         bad = json.loads(r.stdout.strip().splitlines()[-1])
     except (IndexError, json.JSONDecodeError):
@@ -1124,7 +1161,7 @@ def harness(rep: Report, part: dict, envs: Path, py: Path, log: Path) -> None:
         rep.row("FAIL", label, f"the {part['harness_from']} environment is not built, so harness.python cannot point "
                                "at it; a blank harness.python would fail at Run")
         return
-    r = subprocess.run([py, "-I", HERE / "workbench_harness.py", str(hp)], capture_output=True, text=True)
+    r = subprocess.run([py, "-I", HERE / "workbench_harness.py", str(hp)], env=local_env(), capture_output=True, text=True)
     out = (r.stdout.strip().splitlines() or [r.stderr.strip()[-200:]])[-1]
     with open(log, "a", encoding="utf-8") as fh:
         fh.write(r.stdout + r.stderr)
@@ -1323,7 +1360,7 @@ PLACEABLE = ("huggingface", "github_release", "datalab_cdn", "modelscope")  # mo
 def _settings_dir(envs: Path, sd: dict, log: Path) -> Path | None:
     """The model folder as the reader's own library computes it, read in that library's environment."""
     try:
-        r = subprocess.run([str(env_python(envs / sd["env"])), "-I", "-c", sd["code"]], capture_output=True, text=True,
+        r = subprocess.run([str(env_python(envs / sd["env"])), "-I", "-c", sd["code"]], env=local_env(), capture_output=True, text=True,
                            check=False)
     except OSError as exc:  # the environment is not built: a named FAIL upstream
         with log.open("a", encoding="utf-8") as fh:
@@ -1338,7 +1375,7 @@ def _settings_dir(envs: Path, sd: dict, log: Path) -> Path | None:
 def _package_dir(py: Path, pd: dict, log: Path) -> Path | None:
     """A folder inside an installed package of the reader's environment, found without importing the package."""
     code = "import importlib.util,sys;s=importlib.util.find_spec(sys.argv[1]);print(s.submodule_search_locations[0])"
-    r = subprocess.run([str(py), "-I", "-c", code, pd["package"]], capture_output=True, text=True, check=False)
+    r = subprocess.run([str(py), "-I", "-c", code, pd["package"]], env=local_env(), capture_output=True, text=True, check=False)
     with log.open("a", encoding="utf-8") as fh:
         fh.write(r.stdout + r.stderr)
     if r.returncode != 0 or not r.stdout.strip():
@@ -1603,7 +1640,7 @@ def reader_entry(rep: Report, part: dict, envs: Path, outcome: str) -> dict:
         rep.row("FAIL", f"{name} reader record", f"its Python is missing: {py}")
         entry["status"] = "FAIL"
         return entry
-    got = subprocess.run([str(py), "-I", "-c", _MEASURE], capture_output=True, text=True)
+    got = subprocess.run([str(py), "-I", "-c", _MEASURE], env=local_env(), capture_output=True, text=True)
     try:
         facts = json.loads(got.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -1640,7 +1677,7 @@ def host_selftest(rep: Report, entries: list[dict], envs: Path, run_env: str = "
     The host file comes from the Run environment, the one the Workbench starts. A host that answers anything but ok
     turns the entry to FAIL. A LensRunner without a reader host yet leaves NOT_RUN, said as such, never a pass."""
     rpy = env_python(envs / run_env)
-    got = subprocess.run([str(rpy), "-I", "-c", _FIND_HOST], capture_output=True, text=True) if rpy.exists() else None
+    got = subprocess.run([str(rpy), "-I", "-c", _FIND_HOST], env=local_env(), capture_output=True, text=True) if rpy.exists() else None
     host = Path(got.stdout.strip()) if got is not None and got.returncode == 0 else None
     if host is None or not host.is_file():
         why = f"the Run environment ({run_env}) is not installed" if got is None else \
@@ -1653,7 +1690,7 @@ def host_selftest(rep: Report, entries: list[dict], envs: Path, run_env: str = "
         if e["status"] == "FAIL" or not e.get("lens_ids"):
             continue
         cmd = [e["python"], "-I", str(host), "--self-test"] + [x for i in e["lens_ids"] for x in ("--lens-id", i)]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        r = subprocess.run(cmd, env=local_env(), capture_output=True, text=True)
         try:
             ans = json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -1731,7 +1768,7 @@ def turn_on_reader_envs(rep: Report, record: Path, envs: Path, parts: list[dict]
         return
     wpy = env_python(envs / wb["name"])
     r = subprocess.run([wpy, "-I", HERE / "workbench_harness.py", "--reader-envs", str(record), str(hpy)],
-                       capture_output=True, text=True)
+                       env=local_env(), capture_output=True, text=True)
     out = (r.stdout.strip().splitlines() or [r.stderr.strip()[-200:]])[-1]
     if r.returncode == 0 and out.startswith("WORKBENCH-READER-ENVS: OK"):
         part_note = f" ({len(notok)} not usable, listed above)" if notok else ""
@@ -1890,7 +1927,7 @@ def locutus_capture(rep: Report, envs: Path, install_root: Path, dry: bool) -> N
                "s=capture_state();ok=s=='Locutus capture: ON' and bool(Path(os.environ[sys.argv[1]]).read_bytes().strip());"
                "print(s);sys.exit(0 if ok else 3)")
         r = subprocess.run([str(py), "-I", "-c", chk, LOCUTUS_KEY_ENV], capture_output=True, text=True, check=False,
-                           env=dict(os.environ, **{LOCUTUS_KEY_ENV: str(key)}))  # only the path; the key is never passed
+                           env=local_env({LOCUTUS_KEY_ENV: str(key)}))  # only the path; the key is never passed
         if r.returncode != 0:
             why = (r.stdout.strip().splitlines() or r.stderr.strip().splitlines() or ["no output"])[-1][-200:]
             rep.row("FAIL", f"{label} {part}", f"{part} did not read capture ON with the key ({why}); {fname} not written; {off} there")
