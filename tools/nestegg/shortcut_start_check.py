@@ -64,6 +64,10 @@ _PS_LIST = ("$d = $env:ADASTRA_ENVDIR; Get-CimInstance Win32_Process | Where-Obj
             "$_.ExecutablePath.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { "
             "$p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; "
             "\"$($_.ProcessId)`t$($_.ExecutablePath)`t$($p.MainWindowTitle)\" }")
+# which of the given pids are descendants of the launcher process this check started (ParentProcessId chain over ALL processes)
+_PS_OWNED = ("$root = [int]$env:ADASTRA_ROOTPID; $want = @($env:ADASTRA_PIDS -split ',' | Where-Object { $_ -match '^[0-9]+$' } | ForEach-Object { [int]$_ }); "
+             "$par = @{}; Get-CimInstance Win32_Process | ForEach-Object { $par[[int]$_.ProcessId] = [int]$_.ParentProcessId }; "
+             "foreach ($w in $want) { $c = $w; $n = 0; while ($par.ContainsKey($c) -and $n -lt 64) { $c = $par[$c]; $n++; if ($c -eq $root) { Write-Output $w; break } } }")
 _PS_STOP = ("foreach ($i in ($env:ADASTRA_PIDS -split ',')) { if ($i -match '^[0-9]+$') { "
             "Stop-Process -Id ([int]$i) -Force -ErrorAction SilentlyContinue } }")
 
@@ -73,6 +77,16 @@ class WindowsProcs:
 
     def __init__(self, shell) -> None:
         self.shell = shell
+        self.root_pid: int | None = None
+
+    def owned(self, pids: list[int]) -> list[int]:
+        """Of ``pids``, only those that descend from the launcher process this check started (never a Workbench someone else opened)."""
+        if self.root_pid is None or not pids:
+            return []
+        r = self.shell._ps(_PS_OWNED, {"ADASTRA_ROOTPID": str(int(self.root_pid)), "ADASTRA_PIDS": ",".join(str(int(p)) for p in pids)})
+        if r.returncode != 0:
+            raise OSError(f"the process parents could not be read ({r.stderr.strip()[-200:]})")
+        return sorted({int(x) for x in r.stdout.split() if x.strip().isdigit()} & {int(p) for p in pids})
 
     def snapshot(self, envdir: Path) -> dict[int, tuple[str, str]]:
         r = self.shell._ps(_PS_LIST, {"ADASTRA_ENVDIR": str(envdir).rstrip("\\") + "\\"})
@@ -86,9 +100,9 @@ class WindowsProcs:
         return out
 
     def launch(self, target: Path, env: dict) -> None:
-        subprocess.Popen(["cmd.exe", "/c", str(target)], env=env, cwd=str(target.parent), stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.root_pid = subprocess.Popen(["cmd.exe", "/c", str(target)], env=env, cwd=str(target.parent), stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).pid
 
     def stop(self, pids: list[int]) -> None:
         self.shell._ps(_PS_STOP, {"ADASTRA_PIDS": ",".join(str(int(p)) for p in pids)})
@@ -200,6 +214,7 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
     t0 = clock()
     seen: dict[int, tuple[str, str]] = {}
     shown: tuple[int, str] | None = None
+    foreign: list[int] = []
     if cpu_probe is None:
         def cpu_probe(pids):
             vals = [pg.tree_cpu_seconds(p) for p in pids]
@@ -215,7 +230,15 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
         except OSError as exc:
             fail("process list", str(exc))
             break
-        seen = {p: v for p, v in now.items() if p not in before}
+        new = {p: v for p, v in now.items() if p not in before}
+        owned_of = getattr(procs, "owned", None)      # a process list without an owner answer treats every new process as ours
+        try:
+            mine = set(owned_of(sorted(new))) if owned_of else set(new)
+        except OSError as exc:
+            fail("process list", str(exc))
+            break
+        seen = {p: v for p, v in new.items() if p in mine}   # progress, a window and the stop all use OUR processes only
+        foreign = sorted(set(new) - mine)
         shown = next(((p, v[1]) for p, v in seen.items() if v[1].strip()), None)
         # progress = the first new process appearing, or the new processes' CPU rising; never the clock alone
         if shown or guard.tick(bool(seen), cpu_probe(sorted(seen)) if seen else None):
@@ -228,6 +251,9 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
         how = (f"{len(seen)} new Workbench process(es) started but none showed a window" if seen
                else "no new Workbench process appeared")
         fail("window", f"{how}; no progress for {wait_s:.0f}s (hang guard)")
+    if foreign:
+        rep.row("WARN", "other processes", f"{len(foreign)} new process(es) {foreign} appeared from the Workbench folder but are not "
+                                           "descendants of the launcher this check started; they are left running")
     # 5. stop only what we started, and prove it is gone
     if seen:
         procs.stop(sorted(seen))

@@ -324,3 +324,48 @@ def test_a_start_that_goes_quiet_is_still_stopped_after_the_quiet_period(inst) -
     assert problem and problem.startswith("window:") and "no progress for 90s" in problem
     assert procs.stopped == [500]                           # still cleaned up
     assert clk.t < 400
+
+
+class FlickerProcs(SlowWindowProcs):
+    """A hung start of ours (pid 500, no window, flat CPU) plus an unrelated process from the same folder that appears
+    every 30 fake seconds and burns CPU (R3f, 12/22). Only pid 500 descends from the launcher this check started."""
+
+    def __init__(self, clk) -> None:
+        super().__init__(clk, after_s=10**9)
+
+    def snapshot(self, envdir):
+        assert self.clk.t < 2000, "guard never stopped (livelock)"      # without this bound a livelock would never end
+        st = dict(self.state)
+        if self.t_launch is not None:
+            st[600 + int((self.clk.t - self.t_launch) // 30)] = ("y", "")
+        return st
+
+    def owned(self, pids):
+        return [p for p in pids if p == 500]
+
+
+def test_a_foreign_process_appearing_and_using_cpu_never_keeps_a_hung_start_alive(inst, capsys) -> None:
+    lay, shell, *_ = inst
+    clk = Clock()
+    procs = FlickerProcs(clk)
+    cpu = lambda pids: sum(clk.t * 0.8 if p != 500 else 1.0 for p in pids)   # foreign CPU rises, ours is flat
+    rep, problem = _run_slow(lay, shell, procs, clk, wait_s=90, cpu_probe=cpu)
+    assert problem and problem.startswith("window:") and "no progress for 90s" in problem, problem
+    assert procs.stopped == [500]                                              # only the owned process is stopped
+    assert clk.t < 400
+    out = capsys.readouterr().out
+    assert "WARN" in out and "other processes" in out
+
+
+def test_a_foreign_window_is_never_a_pass(inst) -> None:
+    lay, shell, *_ = inst
+
+    class P(FakeProcs):
+        def owned(self, pids):
+            return []
+    procs = P(after_launch={700: ("z", "Some other Workbench")})
+    rep = m.Report()
+    clk = Clock()
+    problem = m.check(rep, lay, shell, procs, sleep=clk.sleep, clock=clk.now, on_windows=True, wait_s=30, cpu_probe=lambda p: 1.0)
+    assert problem and problem.startswith("window:"), problem
+    assert procs.stopped == []
