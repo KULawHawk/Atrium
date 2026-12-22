@@ -30,7 +30,7 @@
     "obsidian": {
       "repo": "KULawHawk/Obsidian",
       "dir": "Obsidian",
-      "pinned_commit": "1153aed",
+      "pinned_commit": "0c2dcf2",
       "contract_dirs": [
         "src/obsidian/contracts"
       ]
