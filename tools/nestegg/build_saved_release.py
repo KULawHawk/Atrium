@@ -129,6 +129,16 @@ def prove_contained(items: list[dict], fetch=None) -> list[str]:
                             for chunk in iter(lambda: fh.read(1 << 20), b""):
                                 h.update(chunk)
                             inside.add(h.hexdigest())
+            elif it["kind"] == "nsis":  # a Windows installer: 7-Zip opens NSIS setups without running them
+                import subprocess
+                sevenz = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
+                if not sevenz:
+                    raise RuntimeError("7-Zip (7z) is not installed here, so the installer cannot be opened to prove its files")
+                out = work / "x"
+                subprocess.run([sevenz, "x", "-y", f"-o{out}", str(dl)], check=True, capture_output=True)
+                for f in out.rglob("*"):
+                    if f.is_file() and not f.is_symlink():
+                        inside.add(_sc().sha256_file(f))
             else:
                 with zipfile.ZipFile(dl) as zf:
                     for zi in zf.infolist():
@@ -216,6 +226,24 @@ def model_items() -> list[dict]:
                                              "bytes": node.get("wheel_bytes"), "url": node["wheel"]}
             stack.extend(node.values())
     return list(out.values())
+
+
+def program_contained_items() -> list[dict]:
+    """Files a pinned program installer carries (Tesseract's eng/osd language data): hashed at the pinned commit, and the
+    programs build PROVES each is inside the saved installer (kind nsis), never assumes it."""
+    pf = HERE / "programs_pinned.json"
+    if not pf.is_file():
+        raise SystemExit(f"SAVED-RELEASE: FAIL {pf.name} not found next to {Path(__file__).name}")
+    out = []
+    for key, p in sorted(json.loads(pf.read_text(encoding="utf-8"))["programs"].items()):
+        cf = p.get("contained_files")
+        if not cf:
+            continue
+        if not isinstance(cf, dict) or not all(isinstance(m, dict) and re.fullmatch(r"[0-9a-f]{64}", m.get("sha256") or "") for m in cf.values()):
+            raise SystemExit(f"SAVED-RELEASE: FAIL programs_pinned.json {key}: contained_files needs a 64-hex sha256 for every file")
+        out.append({"kind": "nsis", "in": pf.name, "parent": {"name": p["file_name"], "sha256": p["sha256"], "bytes": p.get("bytes"), "url": p["url"]},
+                    "children": {n: m["sha256"] for n, m in cf.items()}})
+    return out
 
 
 def program_items() -> list[dict]:
@@ -328,6 +356,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"TODO  {i['name']}")
         print(f"SAVED-RELEASE: DRY RUN ({len(items)} files)")
         return 0
+    if a.kind in ("models", "programs"):  # every url-less entry must really sit inside a saved archive, package or installer: prove it, never assume
+        probs, summary = proof_report(contained_items() if a.kind == "models" else program_contained_items())
+        for pr in probs:
+            print(f"FAIL  contained file  {pr}", flush=True)
+        print(f"SAVED-RELEASE: {summary}", flush=True)
+        if probs:  # a proof FAIL stops the run before anything is uploaded: nothing unproved goes into the release
+            print(f"SAVED-RELEASE: FAIL {len(probs)} contained-file problem(s); nothing was uploaded", flush=True)
+            return 1
     have = release_assets(a.repo, a.tag)
     if a.source:  # every release says which reviewed Atrium commit decided what is in it
         gh("release", "upload", a.tag, str(a.source), "-R", a.repo, "--clobber")
@@ -339,12 +375,6 @@ def main(argv: list[str] | None = None) -> int:
         gh("release", "download", a.tag, "-R", a.repo, "-p", "INDEX.json", "-D", str(store), "--clobber")
     idx = json.loads((store / "INDEX.json").read_text()) if (store / "INDEX.json").exists() else {}
     fails = done = 0
-    if a.kind == "models":  # every url-less entry must really sit inside a saved archive or package: prove it, never assume
-        probs, summary = proof_report(contained_items())
-        for pr in probs:
-            fails += 1
-            print(f"FAIL  contained file  {pr}", flush=True)
-        print(f"SAVED-RELEASE: {summary}", flush=True)
     measured: dict[str, str] = {}
     by_name = {e["name"]: s for s, e in idx.items()}
     for i in items[: a.limit or None]:

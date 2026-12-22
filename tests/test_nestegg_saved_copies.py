@@ -313,7 +313,8 @@ def test_release_build_lists_every_pinned_program_installer() -> None:
     assert set(items) == {"mupdf-1.23.0-windows.zip", "python-3.13.17-amd64.exe", "python-3.12.10-amd64.exe",
                           "Git-2.56.1-64-bit.exe", "gh_2.104.0_windows_amd64.msi", "Release-25.07.0-0.zip",
                           "VC_redist.x64.exe", "tesseract-ocr-w64-setup-5.4.0.20240606.exe",
-                          "PowerShell-7.6.11-win-x64.zip"}
+                          "PowerShell-7.6.11-win-x64.zip", "uv-x86_64-pc-windows-msvc.zip",
+                          "uv-x86_64-unknown-linux-gnu.tar.gz", "uv-aarch64-unknown-linux-gnu.tar.gz"}
     mu = items["mupdf-1.23.0-windows.zip"]
     assert mu["sha256"] == "702386666f0d5a7d968102759843509c2549c1a206489add6cd284f657393ff8"
     assert mu["url"] == "https://mupdf.com/downloads/archive/mupdf-1.23.0-windows.zip"
@@ -997,9 +998,9 @@ def test_a_proof_problem_alone_fails_the_models_build_even_when_every_download_s
     monkeypatch.setattr(m.urllib.request, "urlretrieve", lambda url, dest: Path(dest).write_bytes(data))
     rc = m.main(["--repo", "o/r", "--kind", "models"])
     out = capsys.readouterr().out
-    assert "PASS  one.bin" in out  # the download path succeeded
     assert "FAIL  contained file  x.json: a.bin is not inside p.tar" in out
-    assert rc == 1 and "SAVED-RELEASE: FAIL 1" in out
+    assert "PASS  one.bin" not in out  # a proof FAIL stops the run before any download or upload
+    assert rc == 1 and "SAVED-RELEASE: FAIL 1" in out and "nothing was uploaded" in out
     monkeypatch.setattr(m, "prove_contained", lambda items, fetch=None: [])
     assert m.main(["--repo", "o/r", "--kind", "models"]) == 0  # and with nothing wrong the same run passes
 
@@ -1026,3 +1027,21 @@ def test_a_directory_member_in_an_archive_does_not_break_the_proof(tmp_path) -> 
     assert m.prove_contained([item], fetch) == []
     item["children"] = {"sub": hashlib.sha256(b"").hexdigest()}  # a directory is not a file: the empty-file hash is not "inside"
     assert any("is not inside" in p for p in m.prove_contained([item], fetch))
+
+
+def test_a_proof_fail_uploads_nothing_not_even_source_or_index(monkeypatch, tmp_path) -> None:
+    """Reviewers C1: on a proof FAIL the build used to go on and upload the other files. Now no gh upload, no download,
+    no INDEX/SOURCE/measured_pins upload happens at all, for models and for programs."""
+    import subprocess
+    for kind, fn in (("models", "model_items"), ("programs", "program_items")):
+        m = _build()
+        calls = []
+        monkeypatch.setattr(m, "prove_contained", lambda items, fetch=None: ["x.json: a.bin is not inside p.tar"])
+        monkeypatch.setattr(m, "release_assets", lambda repo, tag: calls.append("assets") or {"INDEX.json"})
+        monkeypatch.setattr(m, "gh", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+        monkeypatch.setattr(m, fn, lambda: [{"sha256": None, "name": "one.bin", "bytes": 1, "url": "https://example.invalid/one.bin"}])
+        monkeypatch.setattr(m.urllib.request, "urlretrieve", lambda url, dest: calls.append("download"))
+        src = tmp_path / "SOURCE.txt"
+        src.write_text("x", encoding="utf-8")
+        assert m.main(["--repo", "o/r", "--kind", kind, "--source", str(src)]) == 1
+        assert calls == [], (kind, calls)  # not one upload, download or release lookup
