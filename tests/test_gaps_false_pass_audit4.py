@@ -77,3 +77,39 @@ def test_check_adastra_unreadable_disk_is_a_gap_not_an_info():
     text = (NEST / "Check-AdAstra.ps1").read_text(encoding="utf-8")
     assert "catch { Row 'GAP' 'Disk space'" in text
     assert "catch { Row 'INFO' 'Disk space'" not in text
+
+
+def _own_tests(tmp_path, monkeypatch, summary):
+    ip_spec = importlib.util.spec_from_file_location("install_parts_t4", NEST / "install_parts.py")
+    m = importlib.util.module_from_spec(ip_spec)
+    ip_spec.loader.exec_module(m)
+    repo = tmp_path / "repo"
+    (repo / "conclave_x" / "tests").mkdir(parents=True)
+    (tmp_path / "locks" / "lists").mkdir(parents=True)
+    monkeypatch.setattr(m, "LOCKS", tmp_path / "locks")
+    monkeypatch.setattr(m, "read_list", lambda p: {})
+    monkeypatch.setattr(m, "load_sums", lambda w: {})
+    monkeypatch.setattr(m, "lock_reqs", lambda *a, **k: ([], []))
+    monkeypatch.setattr(m, "locked_install", lambda *a, **k: 0)
+
+    def fake_run(cmd, log, **k):
+        with Path(log).open("a", encoding="utf-8") as fh:
+            fh.write(summary + "\n")
+        return 0
+    monkeypatch.setattr(m, "run", fake_run)
+    rep = m.Report()
+    envs = tmp_path / "envs"
+    (envs / "_logs").mkdir(parents=True)
+    m.own_tests(rep, {"name": "N", "roots": ["conclave_x"], "python": "3.13"}, repo, Path("py"), envs,
+                tmp_path / "x.log", "done", "status")
+    return rep
+
+
+def test_own_tests_that_were_all_skipped_are_not_a_pass(tmp_path, monkeypatch):
+    rep = _own_tests(tmp_path, monkeypatch, "======= 41 skipped in 0.30s =======")
+    assert rep.passes == 0 and rep.fails == 1
+
+
+def test_own_tests_control_passed_with_some_skips_still_pass(tmp_path, monkeypatch):
+    rep = _own_tests(tmp_path, monkeypatch, "======= 40 passed, 1 skipped in 2.30s =======")
+    assert rep.passes == 1 and rep.fails == 0

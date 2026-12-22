@@ -369,6 +369,16 @@ def is_reader(part: dict) -> bool:
     return part["roots"][0].startswith("conclave_lens_")  # the part's own spoke; a lens it carries does not make it one
 
 
+def _all_skipped(log: Path, mark: int) -> bool:
+    """True when this run's pytest summary line reports skipped tests and no passed ones (exit 0, nothing proven)."""
+    try:
+        text = log.read_bytes()[mark:].decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    summary = [ln for ln in text.splitlines() if re.match(r"^=+ .*\b(skipped|passed|failed|error)", ln) and " in " in ln]
+    return bool(summary) and "skipped" in summary[-1] and "passed" not in summary[-1]
+
+
 def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Path, done: str, status: str) -> None:
     """A part that is not a reader is measured by its own tests passing under the exact locked set."""
     name = part["name"]
@@ -395,8 +405,12 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
     own = read_list(LOCKS / "lists" / f"{name}_py{part['python']}.txt") or {}
     noqt = [] if {"pyside6", "pyqt5", "pyqt6"} & set(own) else ["-p", "no:pytest-qt"]  # pytest-qt aborts without a Qt binding
     rc = 0
+    mark = log.stat().st_size if log.is_file() else 0
     for d in dirs:  # from the project folder, as its own CI runs them (its pytest settings and import paths apply)
         rc = rc or run(pytest_cmd(py, noqt), log, cwd=d.parent, env=pytest_env(envs.parent), isolate=True)
+    if rc == 0 and _all_skipped(log, mark):  # pytest exits 0 when every test skipped: nothing was shown to pass
+        rep.row("FAIL", name, f"{done}; {status}; its own tests all skipped, none passed (see {log})")
+        return
     where = "its locked test environment" if part.get("test_env") else "this exact set"
     if part.get("test_env") and (envs / f"{name}-test" / TEST_ENV_MARK).is_file():
         shutil.rmtree(envs / f"{name}-test", ignore_errors=True)  # used only for the proof; never left installed (Decision 50 A)
