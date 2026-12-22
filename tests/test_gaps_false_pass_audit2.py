@@ -41,3 +41,20 @@ def test_check_all_does_not_say_clean_when_git_cannot_answer(tmp_path: Path) -> 
     assert m.dirty_state(tmp_path) == "no"
     (tmp_path / "x").write_text("x")
     assert m.dirty_state(tmp_path) == "yes"
+
+
+def test_a_second_scan_does_not_report_the_first_scans_bad_files(tmp_path: Path) -> None:
+    m = _parts()
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(), b.mkdir()
+    (a / "bad.py").write_text("import scipy (\n", encoding="utf-8")
+    (b / "ok.py").write_text("import json\n", encoding="utf-8")
+    m.scan_imports([a], set())
+    assert len(m.LAST_UNPARSED) == 1
+    m.scan_imports([b], set())
+    assert m.LAST_UNPARSED == []
+
+
+def test_check_all_note_text_for_unknown_git_state() -> None:
+    src = (ROOT / "scripts" / "check_all.py").read_text(encoding="utf-8")
+    assert 'if dirty == "unknown":' in src and "git could not say whether the working tree is clean" in src
