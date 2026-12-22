@@ -552,7 +552,7 @@ def test_a_hung_startup_is_really_killed_and_reaped(tmp_path, monkeypatch, capsy
     out = capsys.readouterr()
     assert proc.killed == 1 and proc.waited == 1
     assert rep.fails == 1 and "hang guard" in out.out
-    assert "psutil is not installed" in out.err and "fixed 1s clock" in out.err  # loud, never silent
+    assert "psutil could not be loaded" in out.err and "fixed 1s clock" in out.err  # loud, never silent
 
 
 def test_with_psutil_present_a_cpu_busy_but_silent_startup_is_not_cut(tmp_path, monkeypatch, capsys) -> None:
@@ -583,7 +583,7 @@ def test_with_psutil_present_a_cpu_busy_but_silent_startup_is_not_cut(tmp_path, 
     m.core_startup(rep, lay, False, timeout=1)
     err = capsys.readouterr().err
     assert proc.killed == 0 and rep.fails == 0, "a start still using CPU must not be cut"
-    assert "psutil is not installed" not in err
+    assert "psutil could not be loaded" not in err
 
 
 def test_the_note_is_once_per_quiet_period_not_every_poll() -> None:
@@ -613,3 +613,32 @@ def test_tree_cpu_is_none_when_psutil_cannot_be_imported(monkeypatch) -> None:
     m = _mod()
     monkeypatch.setitem(sys.modules, "psutil", None)
     assert m.tree_cpu_seconds(1) is None
+
+
+# ---- psutil comes from the workbench environment when the bare installer python lacks it (hard rule 13) ----
+def test_load_psutil_falls_back_to_the_workbench_env_site_packages(tmp_path, monkeypatch) -> None:
+    m = _mod()
+    root = tmp_path / "AdAstra"
+    sp = root / "envs" / "workbench" / "Lib" / "site-packages"
+    (sp / "psutil").mkdir(parents=True)
+    (sp / "psutil" / "__init__.py").write_text("MARK = 'from-workbench'\n", encoding="utf-8")
+    monkeypatch.delitem(sys.modules, "psutil", raising=False)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if "site-packages" not in p or "workbench" in p])
+    import builtins
+    real = builtins.__import__
+
+    def _no_system_psutil(name, *a, **k):  # the bare installer python has none of its own
+        if name == "psutil" and str(sp) not in sys.path:
+            raise ImportError("no psutil here")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", _no_system_psutil)
+    got = m.load_psutil(m.Layout(root))
+    assert got is not None and got.MARK == "from-workbench"
+    sys.modules.pop("psutil", None)
+
+
+def test_load_psutil_is_none_when_nowhere(tmp_path, monkeypatch) -> None:
+    m = _mod()
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    assert m.load_psutil(m.Layout(tmp_path / "nothing")) is None

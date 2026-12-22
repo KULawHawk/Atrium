@@ -473,6 +473,34 @@ def write_inventory(rep: Report, lay: Layout, old: dict | None, made: list[dict]
 
 
 # ---------------------------------------------------------------- 5. core start-up
+def load_psutil(lay: Layout):
+    """psutil for the CPU reading of the start-up guard, or None.
+
+    This script runs under the bare ``py -3.13 -I``, which has no psutil. psutil IS declared, hash-locked and installed
+    in the workbench environment (locks/lists/workbench_py3.13.txt, phase 3 runs before phase 4), and that environment
+    is the same CPython, so its copy is loaded from its site-packages (appended last, so nothing else is shadowed).
+    """
+    try:
+        import psutil
+        return psutil
+    except ImportError:
+        pass
+    envs = getattr(lay, "envs", None)
+    if envs is None:
+        return None
+    env = envs / "workbench"
+    cands = [env / "Lib" / "site-packages"] + sorted((env / "lib").glob("python3.*/site-packages"))
+    for sp in cands:
+        if (sp / "psutil").is_dir():
+            sys.path.append(str(sp))
+            try:
+                import psutil
+                return psutil
+            except ImportError:
+                sys.path.remove(str(sp))
+    return None
+
+
 def tree_cpu_seconds(pid: int, psutil=None) -> float | None:
     """Cumulative user+system CPU seconds of `pid` and its descendants; None when it cannot be read."""
     if psutil is None:
@@ -550,19 +578,18 @@ def core_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIMEO
     if extra:
         env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
     t0 = time.monotonic()
-    try:
-        import psutil  # noqa: F401
-        have_psutil = True
-    except ImportError:
-        have_psutil = False
-        print("core start-up guard: psutil is not installed, so only output growth counts as progress and the "
-              f"guard acts like a fixed {timeout}s clock (RUN-3 wants a progress guard: install psutil)", file=sys.stderr)
+    psutil_mod = load_psutil(lay)
+    have_psutil = psutil_mod is not None
+    if not have_psutil:
+        print("core start-up guard: psutil could not be loaded (not importable here and not in the workbench environment's "
+              f"site-packages), so only output growth counts as progress and the guard acts like a fixed {timeout}s clock "
+              "(RUN-3 wants a progress guard; psutil is declared in the workbench list and should be there)", file=sys.stderr)
     # anonymous capture files: nothing is created by name, so nothing is left behind or has to be deleted (SEC-8)
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fo, \
             tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fe:
         proc = subprocess.Popen([str(py), "-I", "-m", "conclave_workbench"], stdout=fo, stderr=fe, env=env)
         ended = wait_with_progress_guard(
-            proc, [fo, fe], float(timeout), activity=(lambda: tree_cpu_seconds(proc.pid)) if have_psutil else None,
+            proc, [fo, fe], float(timeout), activity=(lambda: tree_cpu_seconds(proc.pid, psutil_mod)) if have_psutil else None,
             note=lambda m: print(f"core start-up: {m}", file=sys.stderr))
         if not ended:
             proc.kill()
