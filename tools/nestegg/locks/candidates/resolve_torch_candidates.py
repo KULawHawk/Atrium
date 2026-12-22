@@ -11,11 +11,19 @@ A candidate is NOT in use. The installer reads only ../lists. A candidate replac
 passes its comparison on the certified sheets (SET-11); the old list and its saved copies are kept (SET-10).
 Read-only: it downloads nothing but PyPI's index metadata (uv). Run: python -I resolve_torch_candidates.py
 """
-import json, re, subprocess, sys, tempfile
+import importlib.util, json, re, subprocess, sys, tempfile
 from pathlib import Path
 
 FROM_TORCH, TO_TORCH, TO_VISION = "2.6.0", "2.15.0", "0.29.2"
 HERE = Path(__file__).resolve().parent
+QUIET_S = 900  # QUIET period for `uv pip compile` (RUN-3): stopped only after this long with no progress
+
+
+def _guard():
+    spec = importlib.util.spec_from_file_location("nestegg_progress_guard", HERE.parents[1] / "progress_guard.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 LISTS, OUT = HERE.parent / "lists", HERE / "torch215"
 CUDA = re.compile(r"^(torch|torchvision|nvidia-.*|triton|cuda-.*)$")
 TORCH_DEPS = {"sympy", "mpmath", "filelock", "networkx", "jinja2", "markupsafe", "fsspec", "typing-extensions", "setuptools"}
@@ -32,8 +40,8 @@ def pins(text):
 def compile_(reqs, plat, tmp):
     f = Path(tmp) / "in.txt"
     f.write_text("\n".join(reqs) + "\n", encoding="utf-8")
-    r = subprocess.run(["uv", "pip", "compile", str(f), "--python-version", "3.13", "--python-platform", PLATS[plat],
-                        "--no-header", "--no-annotate", "-q"], capture_output=True, text=True, timeout=900)
+    r = _guard().run_guarded(["uv", "pip", "compile", str(f), "--python-version", "3.13", "--python-platform", PLATS[plat],
+                              "--no-header", "--no-annotate", "-q"], QUIET_S, text=True, what="uv pip compile")
     return r.returncode, pins(r.stdout), r.stderr
 
 

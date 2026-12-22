@@ -123,3 +123,21 @@ def test_real_tesseract_reads_the_fixed_pages(tmp_path: Path, capsys) -> None:
     rc = m.main(["--known", str(real.parent), "--candidate", str(copy)])
     out = capsys.readouterr().out
     assert rc == 0, out
+
+
+def test_a_slow_page_that_keeps_printing_is_not_stopped_past_the_old_per_page_cap(tmp_path: Path, capsys, monkeypatch) -> None:
+    """RUN-3: the 600 s number is a quiet period. Here it is 2 s and each page takes ~4 s but keeps writing."""
+    m = _mod()
+    monkeypatch.setattr(m, "RUN_GUARD_S", 2)
+    slow = 'for i in 1 2 3 4 5 6 7 8; do echo tick >&2; sleep 0.5; done; echo "text of $(basename "$1")"'
+    rc = m.main(["--known", str(_fake(tmp_path / "old", body=slow)), "--candidate", str(_fake(tmp_path / "new", "tesseract 5.5.0", body=slow))])
+    out = capsys.readouterr().out
+    assert rc == 0 and out.strip().endswith("TESS-COMPARE: PASS 3"), out
+
+
+def test_a_silent_hung_page_is_still_a_loud_fail(tmp_path: Path, capsys, monkeypatch) -> None:
+    m = _mod()
+    monkeypatch.setattr(m, "RUN_GUARD_S", 2)
+    rc = m.main(["--known", str(_fake(tmp_path / "old")), "--candidate", str(_fake(tmp_path / "new", "tesseract 5.5.0", body="sleep 60"))])
+    out = capsys.readouterr().out
+    assert rc == 1 and "no progress for 2 s (hang guard)" in out and out.strip().endswith("TESS-COMPARE: FAIL 3"), out
