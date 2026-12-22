@@ -64,6 +64,61 @@ _PS_LIST = ("$d = $env:ADASTRA_ENVDIR; Get-CimInstance Win32_Process | Where-Obj
             "$_.ExecutablePath.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { "
             "$p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; "
             "\"$($_.ProcessId)`t$($_.ExecutablePath)`t$($p.MainWindowTitle)\" }")
+# every process as "pid<TAB>parent pid<TAB>creation time (FILETIME ticks)"; the ownership walk is done in Python (_owned_from_table) so it can be tested
+_PS_TREE = ("Get-CimInstance Win32_Process | ForEach-Object { if ($_.CreationDate) { "
+            "\"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.CreationDate.ToFileTimeUtc())\" } }")
+
+
+def _parse_table(text: str) -> dict[int, tuple[int, int]]:
+    """pid -> (parent pid, creation ticks). A line with anything missing or not a whole number is dropped, never guessed."""
+    out: dict[int, tuple[int, int]] = {}
+    for ln in text.splitlines():
+        parts = ln.strip().split("\t")
+        if len(parts) == 3 and all(x.isdigit() for x in parts):
+            out[int(parts[0])] = (int(parts[1]), int(parts[2]))
+    return out
+
+
+_SLACK = 20_000_000          # 2 s in FILETIME ticks: the launch window is read from this machine's clock, creation times from WMI
+
+
+def _filetime_now() -> int:
+    return int((time.time() + 11644473600) * 10_000_000)
+
+
+def _owned_from_table(table: dict[int, tuple[int, int]], root: int | None, window: tuple[int, int] | None, pids: list[int]) -> list[int]:
+    """Of ``pids``, those that descend from the launcher ``root`` (the cmd.exe this check started with ``start`` and no /wait, so
+    it is usually already gone). ``window`` = (before, after) the Popen, in creation-time ticks: the real root was created inside it.
+    Rules, each failing closed (anything missing or unreadable = NOT owned):
+    - a hop to an ordinary parent needs that parent present and strictly OLDER than its child (a reused pid is newer);
+    - a hop to ``root`` while the root is still running needs the process now holding that pid to have been created inside the window
+      (the real one) and to be older than the child;
+    - a hop to ``root`` after it exited needs the child created no earlier than the window start AND before any process now holding that
+      pid was created (so a reused root pid cannot adopt strangers)."""
+    if root is None or window is None:
+        return []
+    lo, hi = window[0] - _SLACK, window[1] + _SLACK
+    holder = table.get(root)
+    alive = holder is not None and lo <= holder[1] <= hi
+    out = []
+    for w in pids:
+        cur, hops = w, 0
+        while cur in table and hops < 64:
+            parent, born = table[cur]
+            if parent == root:
+                if alive:
+                    ok = holder[1] < born
+                else:
+                    ok = born >= lo and (holder is None or born < holder[1])
+                if ok and cur != root:
+                    out.append(w)
+                break
+            if parent not in table or table[parent][1] >= born:
+                break                                   # parent gone, unread, or not older than its child (pid reuse)
+            cur, hops = parent, hops + 1
+    return sorted(set(out))
+
+
 _PS_STOP = ("foreach ($i in ($env:ADASTRA_PIDS -split ',')) { if ($i -match '^[0-9]+$') { "
             "Stop-Process -Id ([int]$i) -Force -ErrorAction SilentlyContinue } }")
 
@@ -73,6 +128,17 @@ class WindowsProcs:
 
     def __init__(self, shell) -> None:
         self.shell = shell
+        self.root_pid: int | None = None
+        self.window: tuple[int, int] | None = None     # creation-time ticks just before and just after the launcher started
+
+    def owned(self, pids: list[int]) -> list[int]:
+        """Of ``pids``, only those that descend from the launcher process this check started (never a Workbench someone else opened)."""
+        if self.root_pid is None or self.window is None or not pids:
+            return []
+        r = self.shell._ps(_PS_TREE, {})
+        if r.returncode != 0:
+            raise OSError(f"the process parents could not be read ({r.stderr.strip()[-200:]})")
+        return _owned_from_table(_parse_table(r.stdout), self.root_pid, self.window, [int(p) for p in pids])
 
     def snapshot(self, envdir: Path) -> dict[int, tuple[str, str]]:
         r = self.shell._ps(_PS_LIST, {"ADASTRA_ENVDIR": str(envdir).rstrip("\\") + "\\"})
@@ -86,9 +152,11 @@ class WindowsProcs:
         return out
 
     def launch(self, target: Path, env: dict) -> None:
-        subprocess.Popen(["cmd.exe", "/c", str(target)], env=env, cwd=str(target.parent), stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        lo = _filetime_now()
+        proc = subprocess.Popen(["cmd.exe", "/c", str(target)], env=env, cwd=str(target.parent), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.root_pid, self.window = proc.pid, (lo, _filetime_now())
 
     def stop(self, pids: list[int]) -> None:
         self.shell._ps(_PS_STOP, {"ADASTRA_PIDS": ",".join(str(int(p)) for p in pids)})
@@ -200,6 +268,7 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
     t0 = clock()
     seen: dict[int, tuple[str, str]] = {}
     shown: tuple[int, str] | None = None
+    foreign: list[int] = []
     if cpu_probe is None:
         def cpu_probe(pids):
             vals = [pg.tree_cpu_seconds(p) for p in pids]
@@ -215,7 +284,15 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
         except OSError as exc:
             fail("process list", str(exc))
             break
-        seen = {p: v for p, v in now.items() if p not in before}
+        new = {p: v for p, v in now.items() if p not in before}
+        owned_of = getattr(procs, "owned", None)      # a process list without an owner answer treats every new process as ours
+        try:
+            mine = set(owned_of(sorted(new))) if owned_of else set(new)
+        except OSError as exc:
+            fail("process list", str(exc))
+            break
+        seen = {p: v for p, v in new.items() if p in mine}   # progress, a window and the stop all use OUR processes only
+        foreign = sorted(set(new) - mine)
         shown = next(((p, v[1]) for p, v in seen.items() if v[1].strip()), None)
         # progress = the first new process appearing, or the new processes' CPU rising; never the clock alone
         if shown or guard.tick(bool(seen), cpu_probe(sorted(seen)) if seen else None):
@@ -228,6 +305,9 @@ def check(rep: Report, lay, shell, procs, which: str = "desktop", wait_s: float 
         how = (f"{len(seen)} new Workbench process(es) started but none showed a window" if seen
                else "no new Workbench process appeared")
         fail("window", f"{how}; no progress for {wait_s:.0f}s (hang guard)")
+    if foreign:
+        rep.row("WARN", "other processes", f"{len(foreign)} new process(es) {foreign} appeared from the Workbench folder but are not "
+                                           "descendants of the launcher this check started; they are left running")
     # 5. stop only what we started, and prove it is gone
     if seen:
         procs.stop(sorted(seen))
