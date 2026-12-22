@@ -145,7 +145,10 @@ def install(root: Path, installer: Path, lists: list[str], tag: str) -> int:
         own = f"cp{sys.version_info[0]}{sys.version_info[1]}"
         wrong = [t for t in taken if re.search(r"-cp(\d+)-cp\1[a-z]?-", t) and f"-{own}-{own}" not in t]  # abi3 is fine
         if wrong:
-            print(f"      {name}: files built for another Python were taken: {wrong[:3]}")
+            print(f"FAIL  {name:<22} files built for another Python were taken: {wrong[:3]}")
+            if rc == 0 and chk.returncode == 0:  # counted as a pass above; the wrong-Python file is the very bug this proves absent
+                ok -= 1
+                bad += 1
     print(f"SAVED-COPY-INSTALL: {'FAIL ' + str(bad) if bad else 'PASS ' + str(ok)}")
     return 1 if bad else 0
 
@@ -159,6 +162,9 @@ def main() -> int:
     ap.add_argument("--tag", default="run", help="names this run's logs (the installer appends to its log)")
     a = ap.parse_args()
     lists = [x for x in a.lists.split(",") if x]
+    if not lists:  # no lists named means nothing is installed or proved; that must never print PASS
+        print("SAVED-COPY-INSTALL: REFUSED (--lists names no list, so nothing would be checked)", file=sys.stderr)
+        return 2
     return home(a.root, lists) if a.mode == "home" else install(a.root, a.installer, lists, a.tag)
 
 
