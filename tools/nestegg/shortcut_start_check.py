@@ -79,23 +79,43 @@ def _parse_table(text: str) -> dict[int, tuple[int, int]]:
     return out
 
 
-def _owned_from_table(table: dict[int, tuple[int, int]], root: int | None, pids: list[int]) -> list[int]:
-    """Of ``pids``, those that descend from ``root``. At every hop the parent must have been created BEFORE its child (a pid
-    reused by an unrelated process after the real parent died is created later, so it is refused), and anything missing or
-    unreadable means NOT owned: this never answers 'yes' on a gap."""
-    if root is None or root not in table:
+_SLACK = 20_000_000          # 2 s in FILETIME ticks: the launch window is read from this machine's clock, creation times from WMI
+
+
+def _filetime_now() -> int:
+    return int((time.time() + 11644473600) * 10_000_000)
+
+
+def _owned_from_table(table: dict[int, tuple[int, int]], root: int | None, window: tuple[int, int] | None, pids: list[int]) -> list[int]:
+    """Of ``pids``, those that descend from the launcher ``root`` (the cmd.exe this check started with ``start`` and no /wait, so
+    it is usually already gone). ``window`` = (before, after) the Popen, in creation-time ticks: the real root was created inside it.
+    Rules, each failing closed (anything missing or unreadable = NOT owned):
+    - a hop to an ordinary parent needs that parent present and strictly OLDER than its child (a reused pid is newer);
+    - a hop to ``root`` while the root is still running needs the process now holding that pid to have been created inside the window
+      (the real one) and to be older than the child;
+    - a hop to ``root`` after it exited needs the child created no earlier than the window start AND before any process now holding that
+      pid was created (so a reused root pid cannot adopt strangers)."""
+    if root is None or window is None:
         return []
+    lo, hi = window[0] - _SLACK, window[1] + _SLACK
+    holder = table.get(root)
+    alive = holder is not None and lo <= holder[1] <= hi
     out = []
     for w in pids:
         cur, hops = w, 0
         while cur in table and hops < 64:
             parent, born = table[cur]
+            if parent == root:
+                if alive:
+                    ok = holder[1] < born
+                else:
+                    ok = born >= lo and (holder is None or born < holder[1])
+                if ok and cur != root:
+                    out.append(w)
+                break
             if parent not in table or table[parent][1] >= born:
                 break                                   # parent gone, unread, or not older than its child (pid reuse)
             cur, hops = parent, hops + 1
-            if cur == root:
-                out.append(w)
-                break
     return sorted(set(out))
 
 
@@ -109,15 +129,16 @@ class WindowsProcs:
     def __init__(self, shell) -> None:
         self.shell = shell
         self.root_pid: int | None = None
+        self.window: tuple[int, int] | None = None     # creation-time ticks just before and just after the launcher started
 
     def owned(self, pids: list[int]) -> list[int]:
         """Of ``pids``, only those that descend from the launcher process this check started (never a Workbench someone else opened)."""
-        if self.root_pid is None or not pids:
+        if self.root_pid is None or self.window is None or not pids:
             return []
         r = self.shell._ps(_PS_TREE, {})
         if r.returncode != 0:
             raise OSError(f"the process parents could not be read ({r.stderr.strip()[-200:]})")
-        return _owned_from_table(_parse_table(r.stdout), self.root_pid, [int(p) for p in pids])
+        return _owned_from_table(_parse_table(r.stdout), self.root_pid, self.window, [int(p) for p in pids])
 
     def snapshot(self, envdir: Path) -> dict[int, tuple[str, str]]:
         r = self.shell._ps(_PS_LIST, {"ADASTRA_ENVDIR": str(envdir).rstrip("\\") + "\\"})
@@ -131,9 +152,11 @@ class WindowsProcs:
         return out
 
     def launch(self, target: Path, env: dict) -> None:
-        self.root_pid = subprocess.Popen(["cmd.exe", "/c", str(target)], env=env, cwd=str(target.parent), stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).pid
+        lo = _filetime_now()
+        proc = subprocess.Popen(["cmd.exe", "/c", str(target)], env=env, cwd=str(target.parent), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.root_pid, self.window = proc.pid, (lo, _filetime_now())
 
     def stop(self, pids: list[int]) -> None:
         self.shell._ps(_PS_STOP, {"ADASTRA_PIDS": ",".join(str(int(p)) for p in pids)})
