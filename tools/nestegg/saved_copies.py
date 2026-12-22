@@ -546,6 +546,9 @@ def home_report(home: Path, say=print) -> tuple[int, int, int]:
 
 def check_folder(folder: Path, say=print) -> int:
     idx = json.loads((folder / INDEX).read_text(encoding="utf-8"))
+    if not idx:  # an index that lists nothing proves nothing: never "PASS 0"
+        say(f"SAVED-COPIES: FAIL 1 ({INDEX} in {folder} lists no files; nothing was checked)")
+        return 1
     fails = 0
     for sha, entry in sorted(idx.items()):
         if not entry["parts"]:  # stored whole (any size, a linked home file included): hashed where it is, no copy
@@ -592,6 +595,11 @@ def pull(to: Path, cfg: dict, only: set[str] | None = None, say=print) -> int:
         part = json.loads(idx_file.read_text(encoding="utf-8"))
         idx.update(part)
         getters.update({s: _release_get(rel["repo"], rel["tag"], to) for s in part})
+    wanted = [s for s in idx if not only or s in only]
+    if not wanted or (only and only - set(idx)):  # nothing to pull, or a named file no release lists: never a quiet PASS
+        missing = ", ".join(sorted(only - set(idx))) if only else "none"
+        say(f"SAVED-COPIES: FAIL 1 (nothing to pull: {len(idx)} files listed by the releases; named but not listed: {missing})")
+        return 1
     need = sum(e["bytes"] for s, e in idx.items() if not only or s in only)
     free = shutil.disk_usage(to).free
     if free < need + 2 * 1024**3:
