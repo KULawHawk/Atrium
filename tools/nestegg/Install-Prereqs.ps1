@@ -179,8 +179,15 @@ function Find-VC {
 # --- One part: detect, install through winget if missing, detect again -------------------------
 # Every install is pinned to one measured version (--version). A program with no measured version
 # yet is FAIL "not locked" when it would have to be installed, and is never installed unpinned.
-function Ensure([string]$Name, [scriptblock]$Find, [string]$WingetId, [string]$Version, [string[]]$Extra, [string]$Note, [string]$Key) {
+# $HavePattern (optional): a regex that the text $Find returned must match, with {V} standing for the escaped pinned $Version. A present
+# program at any other version is FAIL and left as it is (the Tesseract rule: changing it is the person's step); without a pattern the
+# old rule holds (any present version passes). Item 8 of the offline fix plan, 12/22/2026.
+function Ensure([string]$Name, [scriptblock]$Find, [string]$WingetId, [string]$Version, [string[]]$Extra, [string]$Note, [string]$Key, [string]$HavePattern = '') {
     $have = & $Find
+    if ($have -and $HavePattern -and $Version) {
+        $re = $HavePattern.Replace('{V}', [regex]::Escape($Version))
+        if ($have -notmatch $re) { Row 'FAIL' $Name ("present as {0}, but the build is locked to {1}; left as it is (changing it is your step)" -f $have, $Version); return }
+    }
     if ($have) { Row 'PASS' $Name "already present: $have"; $script:found[$Key] = $have; return }
     if (-not $Version) { Row 'FAIL' $Name ("not locked: no measured version of winget package {0} yet, so it is not installed" -f $WingetId); return }
     if ($DryRun) { Row 'TODO' $Name ("would install winget package {0} {1} {2}" -f $WingetId, $Version, $Note); return }
@@ -339,10 +346,10 @@ if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
     # Versions: Poppler and mutool as on Jake's working PC (read 11/22/2026); the rest as found working on the GitHub
     # Windows runner 11/21-22/2026. Tesseract: see Ensure-Tesseract above. CI checks winget still offers
     # each one ('winget show --version'). '' = not measured yet, so that program is never installed by this script.
-    Ensure 'Python 3.13'      ${function:Find-Python}    'Python.Python.3.13'           '3.13.17'         @('--scope', 'user') '(per user, no Windows security box)' 'python'
-    Ensure 'Python 3.12'      ${function:Find-Python312} 'Python.Python.3.12'           '3.12.10'         @('--scope', 'user') '(per user; HtrLens, MinerU and Paddle need it)' 'python312'
-    Ensure 'Git'              ${function:Find-Git}       'Git.Git'                      '2.56.1'        @()                  '(one Windows security box)'          'git'
-    Ensure 'GitHub CLI'       ${function:Find-Gh}        'GitHub.cli'                   '2.104.0'       @()                  '(one Windows security box)'          'gh'
+    Ensure 'Python 3.13'      ${function:Find-Python}    'Python.Python.3.13'           '3.13.17'         @('--scope', 'user') '(per user, no Windows security box)' 'python' '\({V}\)$'
+    Ensure 'Python 3.12'      ${function:Find-Python312} 'Python.Python.3.12'           '3.12.10'         @('--scope', 'user') '(per user; HtrLens, MinerU and Paddle need it)' 'python312' '\({V}\)$'
+    Ensure 'Git'              ${function:Find-Git}       'Git.Git'                      '2.56.1'        @()                  '(one Windows security box)'          'git' 'version {V}(\.|\s|$)'
+    Ensure 'GitHub CLI'       ${function:Find-Gh}        'GitHub.cli'                   '2.104.0'       @()                  '(one Windows security box)'          'gh' 'version {V}(\s|$)'
     Ensure-Tesseract  # locked to 5.4.0.20240606 from UB Mannheim's own installer at a measured sha256 (Jake 11/22 10:45 PM)
     Ensure 'Poppler'          ${function:Find-Poppler}   'oschwartz10612.Poppler'       '25.07.0-0'     @('--scope', 'user') '(per user, no Windows security box)' 'poppler_bin'
     Ensure-Mutool  # locked to 1.23.0, from the saved copy first, winget at the same pin as the fallback (Decision 174 B)
