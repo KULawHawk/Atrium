@@ -58,6 +58,11 @@ def package_items() -> list[dict]:
     return list(items.values())
 
 
+def _valid_reason(r) -> bool:
+    """A reason is a real sentence: a string of at least 20 characters once stripped (not "x", true, a list or blanks)."""
+    return isinstance(r, str) and len(r.strip()) >= 20
+
+
 def model_items() -> list[dict]:
     out: dict[str, dict] = {}
 
@@ -72,23 +77,28 @@ def model_items() -> list[dict]:
         if not mf.is_file():  # a missing list would silently drop its models from the saved copy
             raise SystemExit(f"SAVED-RELEASE: FAIL {mf.name} not found next to {Path(__file__).name}")
         data = json.loads(mf.read_text(encoding="utf-8"))
-        stack = [data]
+        stack = [(data, False)]  # (node, a saved copy elsewhere already covers everything under it)
         while stack:  # walk nested groups (reader -> model) without caring about grouping depth
-            node = stack.pop()
+            node, covered = stack.pop()
             if not isinstance(node, dict):
                 continue
+            kids_covered = covered
             if node.get("repo_id") and node.get("revision") and isinstance(node.get("files"), dict):
                 add_hf(node["repo_id"], node["revision"], node["files"])
-            elif node.get("sha256") and (node.get("url") or node.get("doi")):
-                url = node.get("url") or ""
-                if url:
-                    out[node["sha256"]] = {"sha256": node["sha256"], "name": node.get("file_name") or url.rsplit("/", 1)[-1],
-                                           "bytes": node.get("bytes"), "url": url}
-                elif not node.get("no_saved_copy_reason"):  # never a silent gap (12/22: the Kraken model had a doi and no url, so it was skipped)
-                    raise SystemExit(f"SAVED-RELEASE: FAIL {mf.name}: the entry {node.get('file_name') or node.get('doi')} "
-                                     f"(sha256 {node['sha256'][:12]}...) has no url, so no saved copy would be made; give it a url, "
-                                     "or say why it needs none in no_saved_copy_reason")
-            stack.extend(v for v in node.values() if isinstance(v, dict))
+                kids_covered = True  # its files are saved by the line above
+            elif node.get("sha256") and node.get("url"):
+                url = node["url"]
+                out[node["sha256"]] = {"sha256": node["sha256"], "name": node.get("file_name") or url.rsplit("/", 1)[-1],
+                                       "bytes": node.get("bytes"), "url": url}
+                kids_covered = True  # files kept from inside this archive travel with it
+            elif node.get("source") == "package_bundled":
+                kids_covered = True  # shipped inside a package wheel, which the packages release saves
+            elif node.get("sha256") and not covered and not _valid_reason(node.get("no_saved_copy_reason")):
+                # never a silent gap (12/22: the Kraken model had a doi and no url, so it was skipped)
+                raise SystemExit(f"SAVED-RELEASE: FAIL {mf.name}: the entry {node.get('file_name') or node.get('doi') or node['sha256'][:12]} "
+                                 f"(sha256 {node['sha256'][:12]}...) has no url and no saved parent, so no saved copy would be made; "
+                                 "give it a url, or say why it needs none in no_saved_copy_reason (a real sentence)")
+            stack.extend((v, kids_covered) for v in node.values() if isinstance(v, dict))
     # model wheels the installer itself fetches (parts.json "models": spaCy's en_core_web_sm), pinned there by sha256
     pf = HERE / "parts.json"
     if not pf.is_file():  # never a silent gap: the en_core_web_sm wheel would simply not be saved

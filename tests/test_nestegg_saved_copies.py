@@ -836,10 +836,43 @@ def test_a_model_entry_with_no_url_fails_the_build_unless_it_says_why(tmp_path, 
         raise AssertionError("an entry with no url must fail the build")
     except SystemExit as e:
         assert "catmus-print-fondue-large.mlmodel" in str(e) and "no url" in str(e)
-    d["kraken"]["no_saved_copy_reason"] = "test"
+    for bad in ("", "   ", "x", "short reason", True, ["a long enough sentence in a list"], 5):  # not a real reason
+        d["kraken"]["no_saved_copy_reason"] = bad
+        p.write_text(json.dumps(d), encoding="utf-8")
+        try:
+            m.model_items()
+            raise AssertionError(f"reason {bad!r} must be refused")
+        except SystemExit as e:
+            assert "no url" in str(e)
+    d["kraken"]["no_saved_copy_reason"] = "held back until the licence of this copy is confirmed"
     p.write_text(json.dumps(d), encoding="utf-8")
-    assert m.model_items()  # an explicit reason is accepted
+    assert m.model_items()  # an explicit, real reason is accepted
     d["kraken"].pop("no_saved_copy_reason")
     d["kraken"]["url"] = url
     p.write_text(json.dumps(d), encoding="utf-8")
     assert any(i["name"] == "catmus-print-fondue-large.mlmodel" for i in m.model_items())
+
+
+def test_a_sha_only_entry_with_no_saved_parent_fails_but_a_covered_one_does_not(tmp_path, monkeypatch) -> None:
+    """Older behaviour skipped any entry with a sha256 and neither url nor doi. Covered: files inside a saved archive (url
+    parent), a Hub repo's files, a package-bundled group. Anything else must fail the build."""
+    import json
+    import shutil
+    m = _build()
+    here = tmp_path / "nest"
+    here.mkdir()
+    for f in ("htrlens_models.json", "models_pinned.json", "parts.json"):
+        shutil.copy(NESTEGG / f, here / f)
+    monkeypatch.setattr(m, "HERE", here)
+    p = here / "models_pinned.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["readers"]["Orphan"] = {"models": {"m": {"file_name": "orphan.bin", "sha256": "ab" * 32, "bytes": 5}}}
+    p.write_text(json.dumps(d), encoding="utf-8")
+    try:
+        m.model_items()
+        raise AssertionError("an orphan sha-only entry must fail the build")
+    except SystemExit as e:
+        assert "orphan.bin" in str(e) and "no saved parent" in str(e)
+    d["readers"]["Orphan"]["models"]["m"]["url"] = "https://example.invalid/orphan.bin"  # given a url it is saved
+    p.write_text(json.dumps(d), encoding="utf-8")
+    assert any(i["name"] == "orphan.bin" for i in m.model_items())
