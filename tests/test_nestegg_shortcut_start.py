@@ -1,0 +1,284 @@
+"""Guards for tools/nestegg/shortcut_start_check.py (GUI-02: the installed Workbench shortcut opens the Workbench).
+
+A fake Windows shell stands in for the .lnk reader and a scripted process list stands in for Windows, so every check
+runs on any platform (the real run is on the PC). The checks: each refusal names the first thing that failed, a
+Workbench the person already had open is never stopped, a leftover process is a FAIL, a dry run never prints PASS.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+NESTEGG = Path(__file__).resolve().parents[1] / "tools" / "nestegg"
+
+
+def _mod():
+    spec = importlib.util.spec_from_file_location("nestegg_shortcut_start_t", NESTEGG / "shortcut_start_check.py")
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = m
+    spec.loader.exec_module(m)
+    return m
+
+
+m = _mod()
+
+
+class FakeShell:
+    def __init__(self, base: Path) -> None:
+        self.programs, self.desktop = base / "Programs", base / "Desktop"
+
+    def folders(self):
+        return self.programs, self.desktop
+
+    def target(self, lnk):
+        return lnk.read_text(encoding="utf-8").splitlines()[0]
+
+
+class FakeProcs:
+    """snapshot() answers from a script of states; launch() records the environment it was given."""
+
+    def __init__(self, existing=None, after_launch=None, stays=False) -> None:
+        self.state = dict(existing or {})
+        self.after_launch = dict(after_launch or {})   # appears once launched
+        self.stays = stays                             # stop() does not stop it
+        self.launched: list[tuple[Path, dict]] = []
+        self.stopped: list[int] = []
+
+    def snapshot(self, envdir):
+        return dict(self.state)
+
+    def launch(self, target, env):
+        self.launched.append((target, env))
+        self.state.update(self.after_launch)
+
+    def stop(self, pids):
+        self.stopped.extend(pids)
+        if not self.stays:
+            for p in pids:
+                self.state.pop(p, None)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.t += s
+
+
+@pytest.fixture()
+def inst(tmp_path: Path):
+    root = tmp_path / "AdAstra"
+    lay = m.fin.Layout(root)
+    exe = lay.envs / "workbench" / "Scripts" / "conclave-workbench.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("x", encoding="utf-8")
+    lay.bin.mkdir(parents=True)
+    launcher = lay.bin / "Open Workbench.cmd"
+    launcher.write_text(f'@echo off\r\n{m.fin.BIN_MARK}\r\nsetlocal\r\nstart "" "{exe}" %*\r\n', encoding="utf-8")
+    shell = FakeShell(tmp_path / "shell")
+    shell.desktop.mkdir(parents=True)
+    (shell.programs / "Ad Astra").mkdir(parents=True)
+    (shell.desktop / f"{m.NAME}.lnk").write_text(f"{launcher}\n", encoding="utf-8")
+    (shell.programs / "Ad Astra" / f"{m.NAME}.lnk").write_text(f"{launcher}\n", encoding="utf-8")
+    return lay, shell, exe, launcher
+
+
+def _run(lay, shell, procs, **kw):
+    clk = Clock()
+    rep = m.Report()
+    kw.setdefault("on_windows", True)
+    problem = m.check(rep, lay, shell, procs, sleep=clk.sleep, clock=clk.now, **kw)
+    return rep, problem
+
+
+WB = lambda pid=500, title="Conclave Workbench": {pid: ("x\\conclave-workbench.exe", title)}  # noqa: E731
+
+
+def test_pass_opens_window_then_stops_only_its_own(inst, capsys) -> None:
+    lay, shell, exe, launcher = inst
+    jakes = {100: ("x\\conclave-workbench.exe", "Workbench (already open)")}
+    procs = FakeProcs(existing=jakes, after_launch=WB())
+    rep, problem = _run(lay, shell, procs)
+    assert problem is None and rep.fails == 0
+    assert procs.stopped == [500]                      # the new one only
+    assert 100 in procs.state and 500 not in procs.state   # the person's own Workbench is untouched
+    out = capsys.readouterr().out
+    assert "the Workbench window 'Conclave Workbench' opened (pid 500)" in out and "cleanup" in out
+
+
+def test_launch_gets_a_private_instance_key_and_no_pythonpath(inst, monkeypatch) -> None:
+    lay, shell, *_ = inst
+    monkeypatch.setenv("PYTHONPATH", "C:\\elsewhere")
+    procs = FakeProcs(after_launch=WB())
+    _run(lay, shell, procs)
+    target, env = procs.launched[0]
+    assert target == lay.bin / "Open Workbench.cmd"
+    assert env["CONCLAVE_WORKBENCH_INSTANCE_KEY"].startswith("adastra-shortcut-check-")
+    assert "PYTHONPATH" not in env
+
+
+def test_start_menu_shortcut_is_checked_when_asked(inst) -> None:
+    lay, shell, *_ = inst
+    (shell.desktop / f"{m.NAME}.lnk").unlink()    # test-made file: only the Start menu one is left
+    rep, problem = _run(lay, shell, FakeProcs(after_launch=WB()), which="start")
+    assert problem is None
+    rep2, problem2 = _run(lay, shell, FakeProcs(after_launch=WB()), which="desktop")
+    assert problem2 and problem2.startswith("shortcut: ") and "is missing" in problem2
+
+
+def test_not_windows_is_a_fail_not_a_pass(inst, capsys) -> None:
+    lay, shell, *_ = inst
+    procs = FakeProcs(after_launch=WB())
+    rep, problem = _run(lay, shell, procs, on_windows=False)
+    assert problem and problem.startswith("platform:") and rep.fails == 1 and rep.passes == 0
+    assert not procs.launched
+
+
+def test_target_outside_the_install_root_is_never_started(inst, tmp_path) -> None:
+    lay, shell, *_ = inst
+    stray = tmp_path / "elsewhere.cmd"
+    stray.write_text(f'{m.fin.BIN_MARK}\r\nstart "" "{stray}"\r\n', encoding="utf-8")
+    (shell.desktop / f"{m.NAME}.lnk").write_text(f"{stray}\n", encoding="utf-8")
+    procs = FakeProcs(after_launch=WB())
+    _rep, problem = _run(lay, shell, procs)
+    assert problem and problem.startswith("launcher:") and "outside the install root" in problem
+    assert not procs.launched
+
+
+def test_launcher_without_the_installer_mark_is_never_started(inst) -> None:
+    lay, shell, exe, launcher = inst
+    launcher.write_text(f'@echo off\r\nstart "" "{exe}"\r\n', encoding="utf-8")
+    procs = FakeProcs(after_launch=WB())
+    _rep, problem = _run(lay, shell, procs)
+    assert problem and "no mark" in problem and not procs.launched
+
+
+def test_launcher_that_starts_something_else_is_never_started(inst, tmp_path) -> None:
+    lay, shell, exe, launcher = inst
+    launcher.write_text(f'{m.fin.BIN_MARK}\r\nstart "" "{tmp_path / "other.exe"}"\r\n', encoding="utf-8")
+    procs = FakeProcs(after_launch=WB())
+    _rep, problem = _run(lay, shell, procs)
+    assert problem and "not in the Workbench environment" in problem and not procs.launched
+
+
+def test_missing_program_is_a_fail(inst) -> None:
+    lay, shell, exe, launcher = inst
+    exe.rename(exe.with_name("renamed.exe"))   # test-made file, set aside
+    _rep, problem = _run(lay, shell, FakeProcs(after_launch=WB()))
+    assert problem and "does not exist" in problem and "not installed" in problem
+
+
+def test_launcher_with_no_start_line_is_a_fail(inst) -> None:
+    lay, shell, exe, launcher = inst
+    launcher.write_text(f"{m.fin.BIN_MARK}\r\necho hi\r\n", encoding="utf-8")
+    _rep, problem = _run(lay, shell, FakeProcs(after_launch=WB()))
+    assert problem and "no `start" in problem
+
+
+def test_shortcut_pointing_at_nothing_is_a_fail(inst) -> None:
+    lay, shell, *_ = inst
+    (shell.desktop / f"{m.NAME}.lnk").write_text("\n", encoding="utf-8")
+    _rep, problem = _run(lay, shell, FakeProcs())
+    assert problem and problem.startswith("shortcut target:")
+
+
+def test_a_process_without_a_window_is_a_fail_and_is_still_cleaned_up(inst) -> None:
+    lay, shell, *_ = inst
+    procs = FakeProcs(after_launch=WB(title=""))
+    rep, problem = _run(lay, shell, procs, wait_s=5)
+    assert problem and problem.startswith("window:") and "none showed a window" in problem
+    assert procs.stopped == [500] and 500 not in procs.state
+
+
+def test_no_new_process_is_a_fail_and_nothing_is_stopped(inst) -> None:
+    lay, shell, *_ = inst
+    procs = FakeProcs(existing={100: ("x", "Workbench (already open)")})
+    _rep, problem = _run(lay, shell, procs, wait_s=5)
+    assert problem and "no new Workbench process appeared" in problem
+    assert procs.stopped == [] and 100 in procs.state
+
+
+def test_a_leftover_process_is_a_fail(inst) -> None:
+    lay, shell, *_ = inst
+    procs = FakeProcs(after_launch=WB(), stays=True)
+    rep, problem = _run(lay, shell, procs)
+    assert problem and problem.startswith("cleanup:") and "[500]" in problem
+    assert rep.passes >= 3     # the earlier checks stay reported; the leftover is what fails it
+
+
+def test_dry_run_starts_nothing_and_is_never_a_pass(inst, capsys) -> None:
+    lay, shell, *_ = inst
+    procs = FakeProcs(after_launch=WB())
+    rep, problem = _run(lay, shell, procs, dry=True)
+    assert problem is None and not procs.launched and not procs.stopped
+    out = capsys.readouterr().out
+    assert "TODO  start" in out and "would start" in out
+
+
+def test_main_off_windows_prints_one_fail_line_and_exits_1(tmp_path, capsys) -> None:
+    if m.WIN:
+        pytest.skip("the not-Windows branch")
+    rc = m.main(["--root", str(tmp_path / "AdAstra")])
+    out = capsys.readouterr().out
+    assert rc == 1 and "GUI-02 FAIL: platform:" in out and "GUI-02 PASS" not in out
+
+
+def test_launcher_exe_reads_the_nestegg_start_line() -> None:
+    assert m.launcher_exe('@echo off\r\nstart "" "C:\\a b\\c.exe" %*\r\n') == "C:\\a b\\c.exe"
+    assert m.launcher_exe("@echo off\r\necho hi\r\n") is None
+
+
+def test_the_powershell_text_takes_values_only_from_the_environment() -> None:
+    for ps in (m._PS_LIST, m._PS_STOP):
+        assert "$env:ADASTRA_" in ps
+        assert "C:\\" not in ps
+    assert "-Force" in m._PS_STOP and "^[0-9]+$" in m._PS_STOP   # only integer PIDs are ever passed on
+
+
+@pytest.fixture()
+def fake_windows_main(inst, monkeypatch):
+    """main() as if on Windows, with the fake shell and a scripted process list in place of the real ones."""
+    lay, shell, *_ = inst
+    procs = FakeProcs(after_launch=WB())
+    monkeypatch.setattr(m, "WIN", True)
+    monkeypatch.setattr(m.fin, "SHELL", shell)
+    monkeypatch.setattr(m, "WindowsProcs", lambda _shell: procs)
+    return lay, procs
+
+
+def test_main_dry_run_never_prints_pass_and_starts_nothing(fake_windows_main, capsys) -> None:
+    lay, procs = fake_windows_main
+    rc = m.main(["--root", str(lay.root), "--dry-run"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "GUI-02 PASS" not in out and "DRY RUN, nothing was started" in out
+    assert not procs.launched and not procs.stopped
+
+
+def test_main_real_run_prints_the_pass_line(fake_windows_main, capsys) -> None:
+    lay, procs = fake_windows_main
+    rc = m.main(["--root", str(lay.root), "--wait", "5"])
+    out = capsys.readouterr().out
+    assert rc == 0 and out.rstrip().splitlines()[-1] == "GUI-02 PASS" and procs.stopped == [500]
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "0", "-3", "abc"])
+def test_main_rejects_a_wait_that_would_turn_the_hang_guard_off(bad, tmp_path, capsys) -> None:
+    with pytest.raises(SystemExit) as e:
+        m.main(["--root", str(tmp_path), "--wait", bad])
+    assert e.value.code == 2 and "--wait" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 0.0, -1.0])
+def test_check_itself_refuses_a_bad_wait_and_starts_nothing(inst, bad) -> None:
+    lay, shell, *_ = inst
+    procs = FakeProcs(after_launch=WB())
+    rep, problem = _run(lay, shell, procs, wait_s=bad)
+    assert problem and problem.startswith("wait:") and not procs.launched
