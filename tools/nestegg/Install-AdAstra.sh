@@ -107,22 +107,23 @@ if command -v "$PY" >/dev/null 2>&1; then
 else
     p1_row FAIL "Python 3.13" "python3.13 is not on PATH (install it, then run again); the other Python versions are checked after it"
 fi
-p1_tool() {  # $1 label, $2 command, $3 why, $4 the flag that makes it print its version
+p1_tool() {  # $1 label, $2 command, $3 why, $4 the flag that makes it print its version, $5 the pattern its first version line must match
     if ! command -v "$2" >/dev/null 2>&1; then
         p1_row FAIL "$1" "$2 is not on PATH: $3 (install it, then run again)"; return 0
     fi
-    # present is not usable: a program on PATH that cannot start (a missing shared library) prints no version, and
-    # "found" must not read as "works" (the Windows phase 1 reads each version too)
-    local ver
-    ver="$("$2" "$4" 2>&1 < /dev/null | head -n 3 | tr '\n' ' ')"
-    if printf '%s' "$ver" | grep -Eq '[0-9]+\.[0-9]+'; then p1_row PASS "$1" "$(command -v "$2")"
-    else p1_row FAIL "$1" "$2 is on PATH but '$2 $4' printed no version (${ver:-no output}): $3 (reinstall it, then run again)"; fi
+    # present is not usable: a program on PATH that cannot start (a missing shared library) must not read as "works".
+    # It must exit 0 AND print its own name with a version (an error like "GLIBC_2.38 not found" has digits and dots but not that)
+    local ver rc
+    ver="$("$2" "$4" 2>&1 < /dev/null)"; rc=$?
+    ver="$(printf '%s' "$ver" | head -n 3 | tr '\n' ' ')"
+    if [ "$rc" -eq 0 ] && printf '%s' "$ver" | grep -Eq "$5"; then p1_row PASS "$1" "$(command -v "$2")"
+    else p1_row FAIL "$1" "$2 is on PATH but '$2 $4' did not exit 0 with its own version line (exit ${rc}: ${ver:-no output}): $3 (reinstall it, then run again)"; fi
 }
-p1_tool Git git "the five repos are git clones" --version
-if [ "$CHECK_ONLY" = 0 ] && [ -z "$BUNDLE" ]; then p1_tool "GitHub CLI" gh "the code comes from GitHub with your own gh sign-in" --version; fi
-p1_tool "Tesseract OCR" tesseract "the OCR readers call it" --version
-p1_tool "Poppler" pdftoppm "the page images come from it" -v
-p1_tool "MuPDF mutool" mutool "the PDF readers call it" -v
+p1_tool Git git "the five repos are git clones" --version '^git version [0-9]+\.[0-9]+'
+if [ "$CHECK_ONLY" = 0 ] && [ -z "$BUNDLE" ]; then p1_tool "GitHub CLI" gh "the code comes from GitHub with your own gh sign-in" --version '^gh version [0-9]+\.[0-9]+'; fi
+p1_tool "Tesseract OCR" tesseract "the OCR readers call it" --version '^tesseract (v|version )?[0-9]+\.[0-9]+'
+p1_tool "Poppler" pdftoppm "the page images come from it" -v '^pdftoppm version [0-9]+\.[0-9]+'
+p1_tool "MuPDF mutool" mutool "the PDF readers call it" -v '^mutool version [0-9]+\.[0-9]+'
 if [ "$P1_FAILS" -gt 0 ]; then
     echo "NESTEGG-PREREQS: FAIL ${P1_FAILS}"
     done_ "NESTEGG-INSTALL: FAIL - phase 1 ended 'NESTEGG-PREREQS: FAIL ${P1_FAILS}'; phase 2 not started" 1
