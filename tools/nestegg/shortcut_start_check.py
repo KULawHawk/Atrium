@@ -64,10 +64,41 @@ _PS_LIST = ("$d = $env:ADASTRA_ENVDIR; Get-CimInstance Win32_Process | Where-Obj
             "$_.ExecutablePath.StartsWith($d, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { "
             "$p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; "
             "\"$($_.ProcessId)`t$($_.ExecutablePath)`t$($p.MainWindowTitle)\" }")
-# which of the given pids are descendants of the launcher process this check started (ParentProcessId chain over ALL processes)
-_PS_OWNED = ("$root = [int]$env:ADASTRA_ROOTPID; $want = @($env:ADASTRA_PIDS -split ',' | Where-Object { $_ -match '^[0-9]+$' } | ForEach-Object { [int]$_ }); "
-             "$par = @{}; Get-CimInstance Win32_Process | ForEach-Object { $par[[int]$_.ProcessId] = [int]$_.ParentProcessId }; "
-             "foreach ($w in $want) { $c = $w; $n = 0; while ($par.ContainsKey($c) -and $n -lt 64) { $c = $par[$c]; $n++; if ($c -eq $root) { Write-Output $w; break } } }")
+# every process as "pid<TAB>parent pid<TAB>creation time (FILETIME ticks)"; the ownership walk is done in Python (_owned_from_table) so it can be tested
+_PS_TREE = ("Get-CimInstance Win32_Process | ForEach-Object { if ($_.CreationDate) { "
+            "\"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.CreationDate.ToFileTimeUtc())\" } }")
+
+
+def _parse_table(text: str) -> dict[int, tuple[int, int]]:
+    """pid -> (parent pid, creation ticks). A line with anything missing or not a whole number is dropped, never guessed."""
+    out: dict[int, tuple[int, int]] = {}
+    for ln in text.splitlines():
+        parts = ln.strip().split("\t")
+        if len(parts) == 3 and all(x.isdigit() for x in parts):
+            out[int(parts[0])] = (int(parts[1]), int(parts[2]))
+    return out
+
+
+def _owned_from_table(table: dict[int, tuple[int, int]], root: int | None, pids: list[int]) -> list[int]:
+    """Of ``pids``, those that descend from ``root``. At every hop the parent must have been created BEFORE its child (a pid
+    reused by an unrelated process after the real parent died is created later, so it is refused), and anything missing or
+    unreadable means NOT owned: this never answers 'yes' on a gap."""
+    if root is None or root not in table:
+        return []
+    out = []
+    for w in pids:
+        cur, hops = w, 0
+        while cur in table and hops < 64:
+            parent, born = table[cur]
+            if parent not in table or table[parent][1] >= born:
+                break                                   # parent gone, unread, or not older than its child (pid reuse)
+            cur, hops = parent, hops + 1
+            if cur == root:
+                out.append(w)
+                break
+    return sorted(set(out))
+
+
 _PS_STOP = ("foreach ($i in ($env:ADASTRA_PIDS -split ',')) { if ($i -match '^[0-9]+$') { "
             "Stop-Process -Id ([int]$i) -Force -ErrorAction SilentlyContinue } }")
 
@@ -83,10 +114,10 @@ class WindowsProcs:
         """Of ``pids``, only those that descend from the launcher process this check started (never a Workbench someone else opened)."""
         if self.root_pid is None or not pids:
             return []
-        r = self.shell._ps(_PS_OWNED, {"ADASTRA_ROOTPID": str(int(self.root_pid)), "ADASTRA_PIDS": ",".join(str(int(p)) for p in pids)})
+        r = self.shell._ps(_PS_TREE, {})
         if r.returncode != 0:
             raise OSError(f"the process parents could not be read ({r.stderr.strip()[-200:]})")
-        return sorted({int(x) for x in r.stdout.split() if x.strip().isdigit()} & {int(p) for p in pids})
+        return _owned_from_table(_parse_table(r.stdout), self.root_pid, [int(p) for p in pids])
 
     def snapshot(self, envdir: Path) -> dict[int, tuple[str, str]]:
         r = self.shell._ps(_PS_LIST, {"ADASTRA_ENVDIR": str(envdir).rstrip("\\") + "\\"})

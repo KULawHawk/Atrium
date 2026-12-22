@@ -369,3 +369,82 @@ def test_a_foreign_window_is_never_a_pass(inst) -> None:
     problem = m.check(rep, lay, shell, procs, sleep=clk.sleep, clock=clk.now, on_windows=True, wait_s=30, cpu_probe=lambda p: 1.0)
     assert problem and problem.startswith("window:"), problem
     assert procs.stopped == []
+
+
+# --- ownership layer (R3h, 12/22): the parent walk is checked here, not only through check() ---
+T = {100: (1, 10), 200: (100, 20), 300: (200, 30)}          # root 100 -> 200 -> 300; created in that order
+
+
+def test_owned_walk_takes_children_and_grandchildren_of_the_root_only() -> None:
+    table = dict(T)
+    table[400] = (1, 40)                                      # 400 hangs off some other parent
+    table[1] = (0, 1)
+    assert m._owned_from_table(table, 100, [200, 300, 400]) == [200, 300]
+
+
+def test_owned_walk_refuses_a_reused_parent_pid() -> None:
+    """300's recorded parent pid 200 now belongs to a process created AFTER 300 (the real parent died, the pid was reused)."""
+    table = {100: (1, 10), 1: (0, 1), 200: (100, 50), 300: (200, 30)}
+    assert m._owned_from_table(table, 100, [300]) == []
+    table[200] = (100, 30)                                    # created at the same tick: not older, refused too
+    assert m._owned_from_table(table, 100, [300]) == []
+
+
+def test_owned_walk_fails_closed_on_every_gap() -> None:
+    assert m._owned_from_table(T, None, [200, 300]) == []                      # no root: nobody is owned
+    assert m._owned_from_table(T, 999, [200, 300]) == []                       # root not in the table (already gone)
+    assert m._owned_from_table({200: (100, 20), 300: (200, 30)}, 100, [300]) == []    # a missing link
+    assert m._owned_from_table(T, 100, [777]) == []                            # the pid itself is unknown
+    assert m._owned_from_table({1: (2, 5), 2: (1, 4)}, 100, [1]) == []         # a parent loop ends, never hangs
+
+
+def test_the_root_itself_is_not_reported_as_owned() -> None:
+    assert m._owned_from_table(T, 100, [100]) == []
+
+
+def test_parse_table_keeps_whole_numbers_only() -> None:
+    txt = "100\t1\t10\n200\t100\t20\nbad\t1\t2\n300\t200\n400\t5\tx\n\n500\t-1\t3\n"
+    assert m._parse_table(txt) == {100: (1, 10), 200: (100, 20)}
+
+
+class _Shell:
+    def __init__(self, rc=0, out="", err=""):
+        self.rc, self.out, self.err, self.calls = rc, out, err, []
+
+    def _ps(self, script, env=None):
+        self.calls.append((script, env))
+        import subprocess
+        return subprocess.CompletedProcess(["x"], self.rc, stdout=self.out, stderr=self.err)
+
+
+def test_windows_procs_owned_answers_none_until_a_launcher_was_started() -> None:
+    sh = _Shell(out="100\t1\t10\n200\t100\t20\n")
+    wp = m.WindowsProcs(sh)
+    assert wp.root_pid is None
+    assert wp.owned([200]) == []                              # the fail-open case: no root must mean NO pid is ours
+    assert sh.calls == []
+    wp.root_pid = 100
+    assert wp.owned([]) == [] and sh.calls == []
+    assert wp.owned([200, 999]) == [200]
+    assert len(sh.calls) == 1
+
+
+def test_windows_procs_owned_raises_when_the_process_table_cannot_be_read() -> None:
+    wp = m.WindowsProcs(_Shell(rc=1, err="boom"))
+    wp.root_pid = 100
+    with pytest.raises(OSError, match="boom"):
+        wp.owned([200])
+
+
+def test_launch_records_the_launcher_pid(monkeypatch, tmp_path) -> None:
+    class P:
+        pid = 4321
+    seen = {}
+    monkeypatch.setattr(m.subprocess, "Popen", lambda *a, **k: (seen.setdefault("a", a), P())[1])
+    wp = m.WindowsProcs(_Shell())
+    wp.launch(tmp_path / "x.cmd", {})
+    assert wp.root_pid == 4321 and seen["a"][0][:2] == ["cmd.exe", "/c"]
+
+
+def test_the_ownership_powershell_reads_creation_times_and_takes_nothing_from_the_caller() -> None:
+    assert "CreationDate" in m._PS_TREE and "ParentProcessId" in m._PS_TREE and "ADASTRA" not in m._PS_TREE
