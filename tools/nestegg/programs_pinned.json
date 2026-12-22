@@ -49,6 +49,12 @@
       "url": "https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe", "file_name": "tesseract-ocr-w64-setup-5.4.0.20240606.exe",
       "sha256": "c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9", "bytes": 50175248,
       "measured": "Decision 17 A pin (Install-Prereqs.ps1 $TessSetupSha256); downloaded again 11/26 7:57 PM CT: 50,175,248 bytes, same sha256"
+    },
+    "pwsh7": {
+      "name": "PowerShell 7 (pinned pwsh, PC-17)", "version": "7.6.11", "winget_id": "", "licence": "MIT",
+      "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip", "file_name": "PowerShell-7.6.11-win-x64.zip",
+      "sha256": "6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a", "bytes": 109631526,
+      "measured": "downloaded by the offline-backups thread 12/21 about 10:58 PM CT: 109,631,526 bytes, sha256 equals the line in the release's own hashes.sha256 and RULEBOOK PC-17's recorded value (sweeps/OFFLINE_ADD_LIST_AND_WHEELHOUSE_CHECK_2026-12-22.md row 11); a reviewer should re-hash"
     }
   }
 }
