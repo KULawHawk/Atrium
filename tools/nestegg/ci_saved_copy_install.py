@@ -145,7 +145,14 @@ def install(root: Path, installer: Path, lists: list[str], tag: str) -> int:
         own = f"cp{sys.version_info[0]}{sys.version_info[1]}"
         wrong = [t for t in taken if re.search(r"-cp(\d+)-cp\1[a-z]?-", t) and f"-{own}-{own}" not in t]  # abi3 is fine
         if wrong:
-            print(f"      {name}: files built for another Python were taken: {wrong[:3]}")
+            # the exact failure this proof exists to catch (11/23): not a note, a FAIL
+            print(f"FAIL  {name:<22} files built for another Python were taken: {wrong[:3]}")
+            if rc == 0 and chk.returncode == 0:
+                ok -= 1
+            bad += 1
+    if not lists:
+        print("FAIL  no list was given, so nothing was installed or checked")
+        bad += 1
     print(f"SAVED-COPY-INSTALL: {'FAIL ' + str(bad) if bad else 'PASS ' + str(ok)}")
     return 1 if bad else 0
 
