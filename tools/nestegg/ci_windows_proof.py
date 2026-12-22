@@ -51,10 +51,13 @@ def _load_sc():
 class Rows:
     def __init__(self) -> None:
         self.passes = self.fails = 0
+        self.skipped: list[str] = []
 
     def row(self, status: str, what: str, detail: str) -> None:
         self.passes += status == "PASS"
         self.fails += status == "FAIL"
+        if status == "SKIP":
+            self.skipped.append(what)
         print(f"{status:<5} {what:<34} {detail}", flush=True)
 
     def need(self, ok: bool, what: str, detail: str) -> bool:
@@ -242,7 +245,8 @@ def main(argv: list[str] | None = None) -> int:
         proof(a.work, a.other_drive, r)
     except Exception as exc:  # any surprise is a named FAIL, never a quiet stop
         r.row("FAIL", "proof stopped", f"{type(exc).__name__}: {exc}")
-    print(f"NESTEGG-WINPROOF: {'FAIL ' + str(r.fails) if r.fails else 'PASS ' + str(r.passes)}")
+    note = f" ({len(r.skipped)} SKIPPED, not proven in this run: {'; '.join(r.skipped)})" if r.skipped else ""
+    print(f"NESTEGG-WINPROOF: {'FAIL ' + str(r.fails) if r.fails else 'PASS ' + str(r.passes)}{note}")
     return 1 if r.fails else 0
 
 
