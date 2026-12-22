@@ -652,6 +652,23 @@ def test_crlf_checkout_hashes_like_the_committed_lf_file(suite):
     assert r.passed
 
 
+def test_the_fixture_writes_committed_lf_bytes_even_where_text_mode_writes_crlf(tmp_path, monkeypatch):
+    """CP-14 (340): on Windows the fixture's own text-mode write made every "committed" file CRLF, so the
+    CRLF-checkout test above doubled the CR and failed with PIN_DRIFT + MIRROR_STALE. Failing first: with the
+    fixture's old text-mode write this sees b"\\r"; the fixture must leave LF on every OS."""
+    real = Path.write_text
+
+    def windows_write_text(self, data, encoding=None, errors=None, newline=None):
+        if newline is None:  # what Windows text mode does with the default newline
+            data = data.replace("\n", "\r\n")
+        return real(self, data, encoding=encoding, errors=errors, newline="")
+
+    monkeypatch.setattr(Path, "write_text", windows_write_text)
+    f = tmp_path / "x" / "doc.json"
+    write_json(f, {"a": 1})
+    assert b"\r" not in f.read_bytes()
+
+
 @pytest.mark.parametrize(
     "mutate",
     [
