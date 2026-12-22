@@ -356,6 +356,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"TODO  {i['name']}")
         print(f"SAVED-RELEASE: DRY RUN ({len(items)} files)")
         return 0
+    if a.kind in ("models", "programs"):  # every url-less entry must really sit inside a saved archive, package or installer: prove it, never assume
+        probs, summary = proof_report(contained_items() if a.kind == "models" else program_contained_items())
+        for pr in probs:
+            print(f"FAIL  contained file  {pr}", flush=True)
+        print(f"SAVED-RELEASE: {summary}", flush=True)
+        if probs:  # a proof FAIL stops the run before anything is uploaded: nothing unproved goes into the release
+            print(f"SAVED-RELEASE: FAIL {len(probs)} contained-file problem(s); nothing was uploaded", flush=True)
+            return 1
     have = release_assets(a.repo, a.tag)
     if a.source:  # every release says which reviewed Atrium commit decided what is in it
         gh("release", "upload", a.tag, str(a.source), "-R", a.repo, "--clobber")
@@ -367,12 +375,6 @@ def main(argv: list[str] | None = None) -> int:
         gh("release", "download", a.tag, "-R", a.repo, "-p", "INDEX.json", "-D", str(store), "--clobber")
     idx = json.loads((store / "INDEX.json").read_text()) if (store / "INDEX.json").exists() else {}
     fails = done = 0
-    if a.kind in ("models", "programs"):  # every url-less entry must really sit inside a saved archive, package or installer: prove it, never assume
-        probs, summary = proof_report(contained_items() if a.kind == "models" else program_contained_items())
-        for pr in probs:
-            fails += 1
-            print(f"FAIL  contained file  {pr}", flush=True)
-        print(f"SAVED-RELEASE: {summary}", flush=True)
     measured: dict[str, str] = {}
     by_name = {e["name"]: s for s, e in idx.items()}
     for i in items[: a.limit or None]:

@@ -998,9 +998,9 @@ def test_a_proof_problem_alone_fails_the_models_build_even_when_every_download_s
     monkeypatch.setattr(m.urllib.request, "urlretrieve", lambda url, dest: Path(dest).write_bytes(data))
     rc = m.main(["--repo", "o/r", "--kind", "models"])
     out = capsys.readouterr().out
-    assert "PASS  one.bin" in out  # the download path succeeded
     assert "FAIL  contained file  x.json: a.bin is not inside p.tar" in out
-    assert rc == 1 and "SAVED-RELEASE: FAIL 1" in out
+    assert "PASS  one.bin" not in out  # a proof FAIL stops the run before any download or upload
+    assert rc == 1 and "SAVED-RELEASE: FAIL 1" in out and "nothing was uploaded" in out
     monkeypatch.setattr(m, "prove_contained", lambda items, fetch=None: [])
     assert m.main(["--repo", "o/r", "--kind", "models"]) == 0  # and with nothing wrong the same run passes
 
@@ -1027,3 +1027,21 @@ def test_a_directory_member_in_an_archive_does_not_break_the_proof(tmp_path) -> 
     assert m.prove_contained([item], fetch) == []
     item["children"] = {"sub": hashlib.sha256(b"").hexdigest()}  # a directory is not a file: the empty-file hash is not "inside"
     assert any("is not inside" in p for p in m.prove_contained([item], fetch))
+
+
+def test_a_proof_fail_uploads_nothing_not_even_source_or_index(monkeypatch, tmp_path) -> None:
+    """Reviewers C1: on a proof FAIL the build used to go on and upload the other files. Now no gh upload, no download,
+    no INDEX/SOURCE/measured_pins upload happens at all, for models and for programs."""
+    import subprocess
+    for kind, fn in (("models", "model_items"), ("programs", "program_items")):
+        m = _build()
+        calls = []
+        monkeypatch.setattr(m, "prove_contained", lambda items, fetch=None: ["x.json: a.bin is not inside p.tar"])
+        monkeypatch.setattr(m, "release_assets", lambda repo, tag: calls.append("assets") or {"INDEX.json"})
+        monkeypatch.setattr(m, "gh", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+        monkeypatch.setattr(m, fn, lambda: [{"sha256": None, "name": "one.bin", "bytes": 1, "url": "https://example.invalid/one.bin"}])
+        monkeypatch.setattr(m.urllib.request, "urlretrieve", lambda url, dest: calls.append("download"))
+        src = tmp_path / "SOURCE.txt"
+        src.write_text("x", encoding="utf-8")
+        assert m.main(["--repo", "o/r", "--kind", kind, "--source", str(src)]) == 1
+        assert calls == [], (kind, calls)  # not one upload, download or release lookup
