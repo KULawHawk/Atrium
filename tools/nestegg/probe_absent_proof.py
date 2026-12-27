@@ -1,6 +1,6 @@
 """Prove, per (part, module) pair, that a part works without a module the import probe FAILs it for.
 
-Every option of Decision 117 can use this proof. For each pair in probe_absent_pairs.json it runs one child in the
+Decision 117 A (Jake 12/27 5:00 PM CT). For each pair in probe_absent_pairs.json it runs one child in the
 part's OWN environment and checks:
   1. the module is absent there;
   2. the part's own entry module(s) import;
@@ -9,8 +9,8 @@ Where the table gives a "notice", the reduced path is a guarded import instead: 
 and SAY so (a logged or printed line holding that text). Anything else is a FAIL naming the pair. A pair with
 "no_proof" has no real path that meets this; it is always a FAIL row and says why.
 
-NOTE: nothing here is wired into install_parts.py and no probe ignore is added or changed. The wiring waits on
-Decision 117.
+install_parts.py probe() runs a pair's proof only when that module is not installed in that part's environment;
+a proven pair prints one INFO row instead of its FAIL. Every other module and part is checked as before.
 
 Use: python probe_absent_proof.py --envs <InstallRoot>\\envs [--part NAME]
      python probe_absent_proof.py --python positional_match=<path to that env's python>
@@ -149,7 +149,19 @@ def observatory_without_sink(tmp: Path) -> str:
     return "probe_observatory_db returned"
 
 
-SMOKES = {f.__name__: f for f in (recall_verifier, bridge_recall_scan, vote_without_packs, positional_match_one,
+def profile_without_anthropic(tmp: Path) -> str:
+    """The profiler's title-page step, allowed to call a model, with no anthropic package to call it with."""
+    from conclave_profiler.api import ProfilerConfig
+    from conclave_profiler.vlm import run_layer4
+
+    os.environ["ANTHROPIC_API_KEY"] = "placeholder-not-a-key"  # without one the step returns before the import
+    result = run_layer4(tmp / "page.pdf", page1_text="", config=ProfilerConfig(allow_titlepage_vlm=True))
+    _need(result.used_vlm is False and result.error_token == "vlm_unavailable",
+          f"unexpected answer: {result.error_token!r}")
+    return "run_layer4: vlm_unavailable"
+
+
+SMOKES = {f.__name__: f for f in (profile_without_anthropic, recall_verifier, bridge_recall_scan, vote_without_packs, positional_match_one,
                                   stage1_request, triage_recommend, observatory_without_sink)}
 
 
@@ -189,7 +201,7 @@ def check_pair(pair: dict, tmp: Path) -> tuple[bool, str]:
     """The three checks, in this interpreter. Returns (passed, what happened)."""
     mod = pair["module"]
     if importlib.util.find_spec(mod) is not None:
-        return False, f"{mod} is installed here, so nothing was proven about working without it"
+        return False, f"absent check: {mod} is installed here, so nothing was proven about working without it"
     watch, logs, printed = _Watch(mod), _Lines(), io.StringIO()
     root = logging.getLogger()
     old_level = root.level
@@ -219,13 +231,13 @@ def check_pair(pair: dict, tmp: Path) -> tuple[bool, str]:
     notice = pair.get("notice")
     if not notice:
         if watch.attempts:
-            return False, f"the path tried to import {mod} at {watch.attempts[0]}"
+            return False, f"{stage}: tried to import {mod} at {watch.attempts[0]}"
         return True, f"{mod} absent; {', '.join(pair['entry'])} imports; {did}; no import of {mod} tried"
     if not watch.attempts:
-        return False, f"the smoke call never reached the guarded import of {mod}"
+        return False, f"{stage}: never reached the guarded import of {mod}"
     said = [ln for ln in logs.lines + printed.getvalue().splitlines() if notice in ln]
     if not said:
-        return False, f"SILENT: {mod} was skipped and no logged or printed line says {notice!r}"
+        return False, f"skip notice after {stage}: SILENT, {mod} was skipped and no logged or printed line says {notice!r}"
     return True, f"{mod} absent; {', '.join(pair['entry'])} imports; {did}; it says: {said[0][:160]}"
 
 
@@ -245,6 +257,11 @@ def child_environment() -> dict[str, str]:
     ce = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ce)
     return ce.child_env("local")
+
+
+def allowed(part: str, table: Path = TABLE) -> dict[str, dict]:
+    """The listed pairs of one part, by module name."""
+    return {p["module"]: p for p in json.loads(table.read_text(encoding="utf-8"))["pairs"] if p["part"] == part}
 
 
 def env_python(envs: Path, part: str) -> Path | None:

@@ -493,6 +493,21 @@ def test_keep_copy_never_overwrites_an_existing_kept_copy(tmp_path: Path, monkey
     assert (tmp_path / "s.json.kept-T").read_text() == "OLD"  # the earlier kept copy is untouched
 
 
+def test_reader_envs_fail_after_a_stale_replace_says_it_is_off_not_back_to_the_old_path(tmp_path: Path, monkeypatch, capsys) -> None:
+    """R3b N6 on #208: the earlier value was a missing file, so a failed probe leaves the switch empty, and says so."""
+    import subprocess
+    gone = tmp_path / "gone" / "reader_envs.json"
+    store = {"harness.reader_envs": str(gone)}
+    w = _wbh_with_fake_workbench(tmp_path, monkeypatch, store, tmp_path / "s.json")
+    rec = tmp_path / "reader_envs.json"
+    rec.write_text("{}")
+    _stub_guarded_run(monkeypatch, w, lambda cmd, **k: subprocess.CompletedProcess(cmd, 2, "", "boom\n"))
+    assert w.reader_envs(str(rec), "py") == 1
+    assert store["harness.reader_envs"] == ""
+    assert (f"boom; harness.reader_envs put back off (empty), not to the earlier missing path {gone}; "
+            "the earlier settings are in the kept copy") in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("key,run", [("harness.python", "python"), ("harness.reader_envs", "record")])
 def test_workbench_harness_replaces_a_stored_path_only_when_its_file_is_gone(tmp_path: Path, monkeypatch, capsys, key, run) -> None:
     """IN-11 v6l (340): harness.python pointed at a drive that was gone and the Run button stayed broken. A missing

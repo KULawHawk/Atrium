@@ -46,6 +46,9 @@ LOCKS = HERE / "locks"
 CFG_LOCK: dict = {}  # parts.json, filled by main() (side_envs reads the lock settings from it)
 INSTALL_ROOT: dict = {}  # {"root": Path}, filled by main() from --root
 PROBE_CFG: dict = {}  # parts.json "probe": modules no shipped code reaches, and outside names never imported on our Pythons
+_pap = importlib.util.spec_from_file_location("nestegg_probe_absent_proof", HERE / "probe_absent_proof.py")
+pap = importlib.util.module_from_spec(_pap)  # the proofs for Decision 117 A (probe_absent_pairs.json)
+_pap.loader.exec_module(pap)
 WIN = os.name == "nt"
 STD = set(sys.stdlib_module_names)
 
@@ -1186,11 +1189,31 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
     except (IndexError, json.JSONDecodeError):
         rep.row("FAIL", f"{part['name']} load check", f"probe did not finish: {(r.stderr or r.stdout)[-200:]}")
         return
+    before = rep.fails
+    proven = absent_proofs(rep, part["name"], py, bad)
     if bad:
         for mod, err in sorted(bad.items()):
             rep.row("FAIL", f"{part['name']} import", f"{mod}: {err}")
-    else:
-        rep.row("PASS", f"{part['name']} load check", f"{len(pkgs)} packages and {len(third)} outside modules import")
+    elif rep.fails == before:
+        rep.row("PASS", f"{part['name']} load check", f"{len(pkgs)} packages and {len(third) - proven} outside modules import")
+
+
+def absent_proofs(rep: Report, name: str, py: Path, bad: dict[str, str]) -> int:
+    """Decision 117 A: for a (part, module) pair on the list whose module is simply not installed, run that pair's
+    proof in this environment. Proven: an INFO row, and the module leaves ``bad``. Not proven: a FAIL row, and it
+    leaves ``bad`` too (reported once). Anything else stays in ``bad`` and FAILs as before. Returns the number proven."""
+    pairs, proven = pap.allowed(name), 0
+    for mod in sorted(bad):
+        if mod not in pairs or bad[mod] != f"ModuleNotFoundError: No module named '{mod}'":
+            continue
+        bad.pop(mod)
+        ok, what = pap.prove(pairs[mod], py)
+        if ok:
+            proven += 1
+            rep.row("INFO", f"{name}: {mod} not installed, proven not needed ({pairs[mod]['smoke']})", "")
+        else:
+            rep.row("FAIL", f"{name} import", f"{mod}: not installed, and not proven unneeded: {what}")
+    return proven
 
 
 def replaced_rows(rep: Report, label: str, stdout: str) -> None:

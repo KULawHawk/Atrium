@@ -1,5 +1,5 @@
 {
- "_about": "The (part, module) pairs the import probe FAILed on 340 (IN-11 v6l) and the proof each would need; used by probe_absent_proof.py only. It adds no ignore (Decision 117 is open). lazy = file:line at the Conclave pin in release_pins.json (1c4b5622).",
+ "_about": "Decision 117 A (Jake 12/27 5:00 PM CT): the only (part, module) pairs whose 'not installed' import probe FAIL may pass, and only when the pair's proof (probe_absent_proof.py) passes in that part's installed environment. Adding a pair needs a new decision. lazy = file:line at the Conclave pin in release_pins.json (1c4b5622).",
  "pairs": [
   {
    "part": "contracts",
@@ -122,8 +122,8 @@
    "entry": [
     "conclave_stage1_triage"
    ],
-   "smoke": "stage1_request",
-   "no_proof": "the only path that skips it says nothing: conclave_infra_documentprofiler/src/conclave_profiler/vlm.py:549-554 returns None and vlm.py:245-247 returns 'vlm_unavailable' with no log or print; the token is only stored in DocumentProfile.fallback_path_taken, which stage1_triage drops (profile_translation.py:112)"
+   "smoke": "profile_without_anthropic",
+   "notice": "anthropic"
   },
   {
    "part": "stage1_triage",

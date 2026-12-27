@@ -1,4 +1,5 @@
-"""tools/nestegg/probe_absent_proof.py: the per (part, module) "works without it" proof, run on fake parts.
+"""tools/nestegg/probe_absent_proof.py: the per (part, module) "works without it" proof, run on fake parts, and
+its wiring into install_parts.probe() (Decision 117 A).
 
 No Conclave install is needed: each fake part is a few files in tmp_path, run in a real child interpreter."""
 from __future__ import annotations
@@ -169,22 +170,157 @@ def test_nothing_examined_is_a_fail(tmp_path, capsys):
     assert "no such part" in capsys.readouterr().out
 
 
-def test_the_table_holds_exactly_the_pairs_that_failed_on_340():
-    pairs = json.loads((NESTEGG / "probe_absent_pairs.json").read_text(encoding="utf-8"))["pairs"]
-    want = {(p, m) for p in ("contracts", "e2e_regression", "sequoia_bridge") for m in ("colpali_engine", "peft")}
-    want |= {("positional_match", m) for m in ("conclave_locutus_pack", "locutus", "torch")}
-    want |= {("stage1_triage", m) for m in ("anthropic", "torch")}
-    want |= {("observatory_triage", m) for m in ("conclave_locutus_pack", "conclave_observatory_sink", "torch")}
-    assert sorted((p["part"], p["module"]) for p in pairs) == sorted(want)
-    for p in pairs:
-        assert p["entry"] and p["lazy"] and p["smoke"] in pap.SMOKES, p
-        if p["module"] == "conclave_observatory_sink":
-            assert p.get("notice") or p.get("no_proof"), p
-        if p["module"] == "anthropic":
-            assert p.get("notice") or p.get("no_proof"), p
+# Decision 117 A (Jake 12/27 5:00 PM CT). Changing this list needs a new decision.
+_PM = ["conclave_positional_match", "conclave_voting.api"]
+_OT = "conclave_observatory_triage"
+_CONTRACTS = (["conclave.contracts", "conclave_harness_adapters"], "recall_verifier", None)
+_E2E = (["conclave_e2e_regression.pipeline", "conclave_e2e_regression.cases"], "recall_verifier", None)
+_BRIDGE = (["conclave_to_sequoia", "pipeline_wiring"], "bridge_recall_scan", None)
+ALLOWED = {
+    **{("contracts", m): _CONTRACTS for m in ("colpali_engine", "peft")},
+    **{("e2e_regression", m): _E2E for m in ("colpali_engine", "peft")},
+    **{("sequoia_bridge", m): _BRIDGE for m in ("colpali_engine", "peft")},
+    ("positional_match", "conclave_locutus_pack"): (_PM, "vote_without_packs", None),
+    ("positional_match", "locutus"): (_PM, "vote_without_packs", None),
+    ("positional_match", "torch"): (_PM, "positional_match_one", None),
+    ("observatory_triage", "conclave_locutus_pack"): ([_OT, "conclave_voting.api"], "vote_without_packs", None),
+    ("observatory_triage", "conclave_observatory_sink"): (
+        [_OT, "curatorplug_conclave.wiring"], "observatory_without_sink", "conclave_observatory_sink"),
+    ("observatory_triage", "torch"): ([_OT], "triage_recommend", None),
+    ("stage1_triage", "torch"): (["conclave_stage1_triage"], "stage1_request", None),
+    ("stage1_triage", "anthropic"): (["conclave_stage1_triage"], "profile_without_anthropic", "anthropic"),
+}
 
 
-def test_the_proof_is_not_wired_into_the_installer():
-    # Decision 117 is open: nothing may change what the import probe FAILs.
-    for name in ("install_parts.py", "parts.json", "Install-AdAstra.ps1", "Install-AdAstra.sh"):
-        assert "probe_absent" not in (NESTEGG / name).read_text(encoding="utf-8"), name
+def _pairs() -> list[dict]:
+    return json.loads((NESTEGG / "probe_absent_pairs.json").read_text(encoding="utf-8"))["pairs"]
+
+
+def test_the_list_is_exactly_the_14_pairs_jake_approved():
+    got = {(p["part"], p["module"]): (p["entry"], p["smoke"], p.get("notice")) for p in _pairs()}
+    assert len(ALLOWED) == 14 and len(_pairs()) == 14 and got == ALLOWED
+    assert all(p["smoke"] in pap.SMOKES and p["lazy"] and "no_proof" not in p for p in _pairs())
+    assert "Decision 117 A (Jake 12/27 5:00 PM CT)" in (NESTEGG / "probe_absent_pairs.json").read_text(encoding="utf-8")
+
+
+# ---- stage1_triage x anthropic: FAILs until a pinned Conclave prints the skip notice -------------------------------
+def _fake_profiler(root: Path, says: str) -> None:
+    """The shape of conclave_profiler.vlm.py:545-555 and :242-247 at pin 1c4b5622; ``says`` is what it logs."""
+    pkg = root / "conclave_profiler"
+    pkg.mkdir()
+    (root / "conclave_stage1_triage.py").write_text("", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "api.py").write_text("class ProfilerConfig:\n    def __init__(self, **kw): pass\n", encoding="utf-8")
+    (pkg / "vlm.py").write_text(f"""
+import logging, os
+from types import SimpleNamespace
+
+def run_layer4(path, *, page1_text, config):
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        try:
+            import anthropic
+        except ImportError:
+            {says}
+    return SimpleNamespace(used_vlm=False, error_token="vlm_unavailable")
+""", encoding="utf-8")
+
+
+def _anthropic_pair(root: Path) -> dict:
+    return {**next(p for p in _pairs() if p["module"] == "anthropic"), "paths": [str(root)]}
+
+
+@pytest.mark.skipif(importlib.util.find_spec("anthropic") is not None, reason="anthropic is installed here")
+def test_stage1_anthropic_fails_today_because_the_skip_is_silent(tmp_path):
+    _fake_profiler(tmp_path, "pass")
+    ok, what = pap.prove(_anthropic_pair(tmp_path), Path(sys.executable), timeout=60)
+    assert not ok and "SILENT" in what and "profile_without_anthropic" in what, what
+
+
+@pytest.mark.skipif(importlib.util.find_spec("anthropic") is not None, reason="anthropic is installed here")
+def test_stage1_anthropic_passes_once_the_skip_is_said(tmp_path):
+    _fake_profiler(tmp_path, 'logging.getLogger("p").warning("anthropic is not installed; title page not read")')
+    ok, what = pap.prove(_anthropic_pair(tmp_path), Path(sys.executable), timeout=60)
+    assert ok, what
+
+
+# ---- the wiring into install_parts.probe() ------------------------------------------------------------------------
+def _installer():
+    spec = importlib.util.spec_from_file_location("ip_absent", NESTEGG / "install_parts.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def _missing(*mods: str) -> dict[str, str]:
+    return {m: f"ModuleNotFoundError: No module named '{m}'" for m in mods}
+
+
+def _probe(monkeypatch, tmp_path: Path, part: str, bad: dict[str, str], answer=(True, "ok")):
+    """install_parts.probe() with the import probe's answer and the proof's answer given."""
+    import subprocess
+    m = _installer()
+    asked = []
+    monkeypatch.setattr(m, "closure", lambda repo, roots: ["-e", str(repo / "spoke")])
+    monkeypatch.setattr(m, "scan_imports", lambda *a: (["pkg"], sorted(bad)))
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(bad), ""))
+    monkeypatch.setattr(m.pap, "prove", lambda pair, py: (asked.append((pair["part"], pair["module"])), answer)[1])
+    rep = m.Report()
+    m.probe(rep, {"name": part, "roots": ["spoke"]}, tmp_path, Path("py"), set(), tmp_path / "log")
+    return rep, asked
+
+
+def test_a_proven_pair_passes_with_one_info_row(monkeypatch, tmp_path, capsys):
+    rep, asked = _probe(monkeypatch, tmp_path, "contracts", _missing("colpali_engine", "peft"))
+    out = capsys.readouterr().out
+    assert rep.fails == 0 and asked == [("contracts", "colpali_engine"), ("contracts", "peft")]
+    for mod in ("colpali_engine", "peft"):
+        assert out.count(f"contracts: {mod} not installed, proven not needed (recall_verifier)") == 1
+    assert "PASS  contracts load check" in out and "1 packages and 0 outside modules import" in out
+
+
+def test_a_failed_proof_is_a_fail_row_naming_part_module_and_step(monkeypatch, tmp_path, capsys):
+    rep, _ = _probe(monkeypatch, tmp_path, "positional_match", _missing("torch"),
+                    (False, "smoke call positional_match_one: RuntimeError: boom"))
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and "PASS" not in out and "proven not needed" not in out
+    assert ("FAIL  positional_match import        torch: not installed, and not proven unneeded: "
+            "smoke call positional_match_one: RuntimeError: boom") in out
+
+
+def test_the_real_proof_runs_and_fails_where_the_part_is_not_installed(monkeypatch, tmp_path, capsys):
+    import subprocess
+    if importlib.util.find_spec("torch") is not None:
+        pytest.skip("torch is installed here")
+    m = _installer()
+    real = subprocess.run
+    monkeypatch.setattr(m, "closure", lambda repo, roots: ["-e", str(repo / "spoke")])
+    monkeypatch.setattr(m, "scan_imports", lambda *a: ([], ["torch"]))
+    rep = m.Report()
+    monkeypatch.setattr(m.subprocess, "run", real)
+    m.probe(rep, {"name": "positional_match", "roots": ["spoke"]}, tmp_path, Path(sys.executable), set(), tmp_path / "l")
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and "not proven unneeded: entry point conclave_positional_match" in out, out
+
+
+def test_an_unlisted_module_on_a_listed_part_still_fails(monkeypatch, tmp_path, capsys):
+    rep, asked = _probe(monkeypatch, tmp_path, "contracts", _missing("colpali_engine", "requests"))
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and asked == [("contracts", "colpali_engine")]
+    assert "FAIL  contracts import" in out and "requests: ModuleNotFoundError: No module named 'requests'" in out
+    assert "PASS" not in out
+
+
+@pytest.mark.parametrize("part,mod", [("harness_adapters", "locutus"), ("contracts", "torch"),
+                                      ("sequoia_bridge", "anthropic"), ("launcher", "peft")])
+def test_a_listed_module_on_an_unlisted_part_still_fails(monkeypatch, tmp_path, capsys, part, mod):
+    rep, asked = _probe(monkeypatch, tmp_path, part, _missing(mod))
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and asked == [] and f"{mod}: ModuleNotFoundError" in out and "proven" not in out
+
+
+def test_a_listed_module_that_is_present_gets_the_normal_check_only(monkeypatch, tmp_path, capsys):
+    rep, asked = _probe(monkeypatch, tmp_path, "contracts", {"peft": "ImportError: DLL load failed"})
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and asked == [] and "peft: ImportError: DLL load failed" in out
+    rep, asked = _probe(monkeypatch, tmp_path, "contracts", {})
+    assert rep.fails == 0 and asked == [] and "proven" not in capsys.readouterr().out
