@@ -1,7 +1,10 @@
 annotated-types==0.8.0
+cffi==2.1.1
 click==8.5.1
+cryptography==50.0.2
 packaging==26.3
 psutil==7.2.2
+pycparser==3.12
 pydantic==2.14.4
 pydantic-core==2.50.5
 pypdf==6.21.4
