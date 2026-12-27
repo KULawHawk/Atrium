@@ -1195,9 +1195,12 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
 
 def replaced_rows(rep: Report, label: str, stdout: str) -> None:
     """A setting workbench_harness.py replaced (its stored file was gone) is shown on screen, old and new path."""
+    kept = ""
     for ln in stdout.splitlines():
+        if ln.startswith("WORKBENCH-KEPT: "):  # printed before the replace; undo is copying this file back
+            kept = ln.split(": ", 1)[1].strip()
         if ln.startswith(("WORKBENCH-HARNESS: REPLACED ", "WORKBENCH-READER-ENVS: REPLACED ")):
-            rep.row("WARN", label, ln.split("REPLACED ", 1)[1])
+            rep.row("WARN", label, ln.split("REPLACED ", 1)[1] + (f"; earlier settings kept at {kept}" if kept else ""))
 
 
 RUN_BUTTON: dict[str, bool] = {}  # this run's Run-button result per Workbench part (the reader_envs switch needs a PASS)

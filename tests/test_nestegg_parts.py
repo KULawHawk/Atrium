@@ -527,7 +527,44 @@ def test_a_replaced_setting_is_shown_as_a_warn_row(capsys) -> None:
     m = _mod()
     rep = m.Report()
     m.replaced_rows(rep, "workbench Run button", "WORKBENCH-KEPT: x\nWORKBENCH-HARNESS: REPLACED harness.python: a -> b\nok\n")
-    assert rep.fails == 0 and "harness.python: a -> b" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert rep.fails == 0 and "harness.python: a -> b; earlier settings kept at x" in out  # R3b N3: undo is one step
+    m.replaced_rows(rep, "reader switch", "WORKBENCH-KEPT: k2\nWORKBENCH-READER-ENVS: REPLACED harness.reader_envs: c -> d\n")
+    out = capsys.readouterr().out
+    assert "WARN" in out and "harness.reader_envs: c -> d; earlier settings kept at k2" in out  # R3b N2
+
+
+@pytest.mark.parametrize("key,run", [("harness.python", "python"), ("harness.reader_envs", "record")])
+def test_workbench_harness_never_replaces_a_relative_stored_value(tmp_path: Path, monkeypatch, capsys, key, run) -> None:
+    """R3b N2 on #208: only an ABSOLUTE path with nothing there counts as gone; a bare or relative value stays."""
+    import subprocess
+    store: dict = {}
+    settings = tmp_path / "user_settings.json"
+    w = _wbh_with_fake_workbench(tmp_path, monkeypatch, store, settings)
+    _stub_guarded_run(monkeypatch, w, lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"presets": {}}\n', ""))
+    target = tmp_path / "new" / "target"
+    target.parent.mkdir()
+    target.write_text("")
+    store[key] = "relative-nowhere/python.exe"
+    settings.write_text("EARLIER")
+    go = w.main(str(target)) if run == "python" else w.reader_envs(str(target), "py")
+    assert go == 1 and store[key] == "relative-nowhere/python.exe" and settings.read_text() == "EARLIER"
+    assert not list(tmp_path.glob("*.kept-*")) and "REPLACED" not in capsys.readouterr().out
+
+
+def test_workbench_harness_does_not_replace_when_the_new_python_is_missing_too(tmp_path: Path, monkeypatch, capsys) -> None:
+    """R3b N2 on #208: a gone stored harness.python is replaced only by a python that exists."""
+    import subprocess
+    store: dict = {}
+    settings = tmp_path / "user_settings.json"
+    w = _wbh_with_fake_workbench(tmp_path, monkeypatch, store, settings)
+    _stub_guarded_run(monkeypatch, w, lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"presets": {}}\n', ""))
+    gone = str(tmp_path / "gone-drive" / "python.exe")
+    store["harness.python"] = gone
+    settings.write_text("EARLIER")
+    assert w.main(str(tmp_path / "also-missing" / "python.exe")) == 1
+    assert store["harness.python"] == gone and settings.read_text() == "EARLIER" and not list(tmp_path.glob("*.kept-*"))
+    assert "REPLACED" not in capsys.readouterr().out
 
 
 def test_engine_file_is_read_and_must_equal_the_saved_list(tmp_path, monkeypatch, capsys) -> None:

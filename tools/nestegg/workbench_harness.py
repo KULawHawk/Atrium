@@ -166,7 +166,9 @@ def reader_envs(record: str, harness_py: str) -> int:
             keep_copy(path)
             save_user_value(path, HARNESS_READER_ENVS_KEY, "")
         print(f"WORKBENCH-READER-ENVS: FAIL the preset probe with --reader-envs {seen} exited {r.returncode}: "
-              f"{tail[0][:200]}; " + ("harness.reader_envs put back off" if wrote else
+              f"{tail[0][:200]}; " + (("harness.reader_envs put back off (empty), not to the earlier missing path "
+                                       f"{current}; the earlier settings are in the kept copy" if stale else
+                                       "harness.reader_envs put back off") if wrote else
               "harness.reader_envs is STILL ON (an earlier install set it to this same file; this run did not "
               "change it). Readers may not start: clear \"Reader environments record\" in Settings > Harness to turn it off"))
         return 1

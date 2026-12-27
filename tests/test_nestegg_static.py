@@ -365,13 +365,12 @@ def test_the_pwsh7_guard_relaunches_once_and_stops_in_every_other_case(tmp_path:
     assert "GUARD: PASSED THROUGH" not in out
 
 
-def test_windows_proof_cuts_done_and_its_result_writer_whole() -> None:
-    """ci_windows_proof row 10 runs Install-AdAstra.ps1's own Done; since v7c item 10 Done spans lines and calls
-    Write-ResultFile. A one-line cut left Done without its closing brace (CI saved-copy-pcc on #208)."""
+def test_done_stays_one_line_for_the_windows_proof_and_comes_before_the_trap() -> None:
+    """ci_windows_proof check 10 cuts Done out of Install-AdAstra.ps1 by its first line (R3b B1 on #208), and the
+    hoisted trap needs Done defined before anything can fail (R3b N1)."""
     import re as _re
-    proof = (NESTEGG / "ci_windows_proof.py").read_text(encoding="utf-8")
-    assert '("Write-ResultFile", "Done")' in proof
     src = (NESTEGG / "Install-AdAstra.ps1").read_text(encoding="utf-8")
-    for f in ("Write-ResultFile", "Done"):
-        cut = _re.search(rf"(?ms)^function {f}\b.*?^\}}$", src).group(0)
-        assert cut.count("{") == cut.count("}"), f
+    line = _re.search(r"(?m)^function Done.*$", src).group(0)
+    assert line.count("{") == line.count("}") and "& $script:WriteResult $Line" in line
+    body = src.split("\n)\n", 1)[1]  # after the param block
+    assert body.index("function Done") < body.index("$ErrorActionPreference = 'Stop'") < body.index("\ntrap {")

@@ -63,26 +63,9 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
     & $Pwsh7 @fwd
     exit $LASTEXITCODE
 }
-$ErrorActionPreference = 'Stop'
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$checkOnly = [bool]$Src
-if (-not $Src) { $Src = Join-Path $InstallRoot 'src' }
-$envs = Join-Path $InstallRoot 'envs'
-$repos = @('Conclave', 'locutus', 'sequoia', 'obsidian', 'atrium')
-$holds = @()
-
-# Every result row the phases print is shown as before and kept for the result file. The Python phases are asked to
-# write UTF-8, line by line, since their output now comes through this pipe.
+# Done and the result-file writer come before anything that can fail (R3b N1 on #208): the trap below is hoisted to
+# the whole script, so an error anywhere after the pwsh 7 relaunch still ends with a FAIL line and a result file.
 $script:resultRows = New-Object System.Collections.Generic.List[string]
-$env:ADASTRA_UTF8_STDOUT = '1'
-try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { Write-Host 'WARN  console encoding                could not be set to UTF-8; a path with unusual letters may show wrongly' }
-function Keep-Rows {
-    process {
-        $s = "$_"
-        Write-Host $s
-        if ($s -cmatch '^(PASS|FAIL|HOLD|WARN|INFO|TODO|NOTE|NESTEGG-[A-Z-]+:)(\s|$)') { $script:resultRows.Add($s) }
-    }
-}
 function Free-Name([string]$Stem, [string]$Ext) {
     $p = "$Stem$Ext"
     $n = 0
@@ -110,9 +93,27 @@ function Write-ResultFile([string]$Line) {
         Write-Host ("WARN  result file                    could not be written under {0}: {1}" -f $InstallRoot, $_.Exception.Message)
     }
 }
-function Done([string]$Line, [int]$Code) {
-    if (-not $DryRun) { Write-ResultFile $Line }
-    Write-Host ''; Write-Host $Line; exit $Code
+$script:WriteResult = ${function:Write-ResultFile}
+# Done stays ONE line: ci_windows_proof.py check 10 cuts it out of this file by its first line and runs it.
+function Done([string]$Line, [int]$Code) { if (-not $DryRun -and $script:WriteResult) { & $script:WriteResult $Line }; Write-Host ''; Write-Host $Line; exit $Code }
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$checkOnly = [bool]$Src
+if (-not $Src) { $Src = Join-Path $InstallRoot 'src' }
+$envs = Join-Path $InstallRoot 'envs'
+$repos = @('Conclave', 'locutus', 'sequoia', 'obsidian', 'atrium')
+$holds = @()
+
+# Every result row the phases print is shown as before and kept for the result file. The Python phases are asked to
+# write UTF-8, line by line, since their output now comes through this pipe.
+$env:ADASTRA_UTF8_STDOUT = '1'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { Write-Host 'WARN  console encoding                could not be set to UTF-8; a path with unusual letters may show wrongly' }
+function Keep-Rows {
+    process {
+        $s = "$_"
+        Write-Host $s
+        if ($s -cmatch '^(PASS|FAIL|HOLD|WARN|INFO|TODO|NOTE|NESTEGG-[A-Z-]+:)(\s|$)') { $script:resultRows.Add($s) }
+    }
 }
 # an error nothing above expected still ends with a FAIL line and a result file, never a silent stop
 trap { Done ("NESTEGG-INSTALL: FAIL - unexpected error: {0}" -f $_.Exception.Message) 1 }
