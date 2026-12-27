@@ -493,6 +493,43 @@ def test_keep_copy_never_overwrites_an_existing_kept_copy(tmp_path: Path, monkey
     assert (tmp_path / "s.json.kept-T").read_text() == "OLD"  # the earlier kept copy is untouched
 
 
+@pytest.mark.parametrize("key,run", [("harness.python", "python"), ("harness.reader_envs", "record")])
+def test_workbench_harness_replaces_a_stored_path_only_when_its_file_is_gone(tmp_path: Path, monkeypatch, capsys, key, run) -> None:
+    """IN-11 v6l (340): harness.python pointed at a drive that was gone and the Run button stayed broken. A missing
+    file is replaced, after a kept copy; a path whose file exists stays untouched."""
+    import subprocess
+    store: dict = {}
+    settings = tmp_path / "user_settings.json"
+    w = _wbh_with_fake_workbench(tmp_path, monkeypatch, store, settings)
+    _stub_guarded_run(monkeypatch, w, lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"presets": {}}\n', ""))
+    target = tmp_path / "new" / "target"
+    target.parent.mkdir()
+    target.write_text("")
+    go = (lambda: w.main(str(target))) if run == "python" else (lambda: w.reader_envs(str(target), "py"))
+
+    theirs = tmp_path / "theirs"  # exists: the person's choice stays, nothing is copied or saved
+    theirs.write_text("")
+    store[key] = str(theirs)
+    settings.write_text("EARLIER")
+    assert go() == 1 and store[key] == str(theirs) and settings.read_text() == "EARLIER"
+    assert not list(tmp_path.glob("*.kept-*")) and "REPLACED" not in capsys.readouterr().out
+
+    gone = str(tmp_path / "gone-drive" / "python.exe")
+    store[key] = gone
+    assert go() == 0 and store[key] == str(target)
+    kept = list(tmp_path.glob("user_settings.json.kept-*"))
+    assert len(kept) == 1 and kept[0].read_text() == "EARLIER"  # copied before the write
+    out = [ln for ln in capsys.readouterr().out.splitlines() if "REPLACED" in ln]
+    assert len(out) == 1 and gone in out[0] and str(target) in out[0]
+
+
+def test_a_replaced_setting_is_shown_as_a_warn_row(capsys) -> None:
+    m = _mod()
+    rep = m.Report()
+    m.replaced_rows(rep, "workbench Run button", "WORKBENCH-KEPT: x\nWORKBENCH-HARNESS: REPLACED harness.python: a -> b\nok\n")
+    assert rep.fails == 0 and "harness.python: a -> b" in capsys.readouterr().out
+
+
 def test_engine_file_is_read_and_must_equal_the_saved_list(tmp_path, monkeypatch, capsys) -> None:
     m = _mod()
     f = tmp_path / "engine_requirements.txt"

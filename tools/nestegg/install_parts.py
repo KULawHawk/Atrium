@@ -1193,6 +1193,13 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
         rep.row("PASS", f"{part['name']} load check", f"{len(pkgs)} packages and {len(third)} outside modules import")
 
 
+def replaced_rows(rep: Report, label: str, stdout: str) -> None:
+    """A setting workbench_harness.py replaced (its stored file was gone) is shown on screen, old and new path."""
+    for ln in stdout.splitlines():
+        if ln.startswith(("WORKBENCH-HARNESS: REPLACED ", "WORKBENCH-READER-ENVS: REPLACED ")):
+            rep.row("WARN", label, ln.split("REPLACED ", 1)[1])
+
+
 RUN_BUTTON: dict[str, bool] = {}  # this run's Run-button result per Workbench part (the reader_envs switch needs a PASS)
 
 
@@ -1210,6 +1217,7 @@ def harness(rep: Report, part: dict, envs: Path, py: Path, log: Path) -> None:
     out = (r.stdout.strip().splitlines() or [r.stderr.strip()[-200:]])[-1]
     with open(log, "a", encoding="utf-8") as fh:
         fh.write(r.stdout + r.stderr)
+    replaced_rows(rep, label, r.stdout)
     if r.returncode == 0 and out.startswith("WORKBENCH-HARNESS: OK"):
         rep.row("PASS", label, out.removeprefix("WORKBENCH-HARNESS: "))
         RUN_BUTTON[part["name"]] = True
@@ -1943,6 +1951,7 @@ def turn_on_reader_envs(rep: Report, record: Path, envs: Path, parts: list[dict]
     r = subprocess.run([wpy, "-I", HERE / "workbench_harness.py", "--reader-envs", str(record), str(hpy)],
                        env=local_env(), capture_output=True, text=True)
     out = (r.stdout.strip().splitlines() or [r.stderr.strip()[-200:]])[-1]
+    replaced_rows(rep, label, r.stdout)
     if r.returncode == 0 and out.startswith("WORKBENCH-READER-ENVS: OK"):
         part_note = f" ({len(notok)} not usable, listed above)" if notok else ""
         rep.row("PASS", label, f"harness.reader_envs on: {len(passed)} readers usable{part_note}; "
