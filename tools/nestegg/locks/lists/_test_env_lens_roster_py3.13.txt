@@ -1,6 +1,8 @@
 annotated-types==0.8.0
 anthropic==2.12.0
 anyio==4.16.0
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
 attrs==26.1.0
 betacal==1.1.0
 cffi==2.1.1
@@ -49,6 +51,7 @@ pdfminer-six==20221105
 pdfplumber==0.10.3
 pillow==10.4.0
 pluggy==1.7.0
+psutil==7.2.2
 py-cpuinfo2==10.1.1
 pycparser==3.12
 pydantic==2.14.4
