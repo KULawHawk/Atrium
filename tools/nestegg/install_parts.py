@@ -1110,6 +1110,48 @@ def build_runtime_side_env(rep: Report, part: dict, repo: Path, needs: tuple[Pat
                 "recorded hash yet")
 
 
+TORCH_FREE = r'''
+import importlib, importlib.util, json, sys
+mod, _, cls = sys.argv[1].partition(":")
+out = {"torch_installed": importlib.util.find_spec("torch") is not None}
+try:
+    c = getattr(importlib.import_module(mod), cls)
+    out["requires_gpu"] = c.capabilities(c.__new__(c)).requires_gpu
+except Exception as e:
+    out["error"] = f"{type(e).__name__}: {e}"
+print(json.dumps(out))
+'''
+
+
+OLD_TORCH_IGNORE = {"OcrTesseract", "OcrPaddle", "PdfText", "votingengine"}  # the 11/22 torch ignores, left as they
+# were: these four stay UNPROVEN (no torch_free_entry yet); every other part that ignores torch must carry an entry
+
+
+def torch_free_proof(rep: Report, part: dict, py: Path) -> bool:
+    """A part whose torch import is ignored must prove the ignore cannot hide a real need: in its own environment
+    torch is NOT installed, its lens still imports, and that lens declares requires_gpu=False (the only path to the
+    guarded torch import, conclave_lensrunner api.py _is_lens_runnable). Any other answer is a FAIL. Returns False on
+    FAIL so the probe row is not read as clean."""
+    if "torch" not in part.get("probe_ignore", {}) or (part["name"] in OLD_TORCH_IGNORE and not part.get("torch_free_entry")):
+        return True
+    entry = part.get("torch_free_entry")
+    label = f"{part['name']} torch-free proof"
+    if not entry:
+        rep.row("FAIL", label, "torch is ignored by the probe but the part names no torch_free_entry to prove it")
+        return False
+    r = subprocess.run([py, "-I", "-c", TORCH_FREE, entry], env=local_env(), capture_output=True, text=True)
+    try:
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        rep.row("FAIL", label, f"the proof did not finish: {(r.stderr or r.stdout)[-200:]}")
+        return False
+    if got.get("error") or got.get("torch_installed") or got.get("requires_gpu") is not False:
+        rep.row("FAIL", label, f"{entry}: {got} (torch must be absent, the lens must import, requires_gpu must be False)")
+        return False
+    rep.row("PASS", label, f"{entry} imports with torch absent and declares requires_gpu=False")
+    return True
+
+
 def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: Path) -> None:
     # every in-repo distribution the part installs is probed, not only its roots: code a root pulls in
     # (e.g. the Bridge inside the launcher) runs in this environment too
@@ -1131,6 +1173,8 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
         if mod in third or mod not in glob_ign:  # a project-wide entry is printed only where the part imports it
             rep.row("INFO", f"{part['name']} not probed", f"{mod}: {why}")
     third = [t for t in third if t not in ignore]
+    if not torch_free_proof(rep, part, py):
+        return
     hold = part.get("hold", {})
     third = [t for t in third if t not in hold]
     for mod, why in sorted(hold.items()):
@@ -2097,6 +2141,21 @@ def print_test_env_names(cfg: dict, part_name: str, out=None) -> int:
     return 0
 
 
+def rerun_line(failed: list[str], held: list[str], fails: int, envs: Path, src: Path) -> str:
+    """One line before the result line: every part that ended FAIL or HOLD, and the exact command that re-runs only
+    the FAIL parts into the same install folder (every other environment and saved model is reused; an environment
+    being rebuilt is set aside, never deleted). FAIL rows outside a part (the reader record, home copies) are
+    counted, so a run whose FAILs are not all part FAILs never reads as covered by the command."""
+    root = envs.parent
+    other = fails - len(failed) if fails > len(failed) else 0
+    cmd = (f'"Install AdAstra.cmd" -InstallRoot "{root}" -Src "{src}" -Only {",".join(failed)}' if failed
+           else "none needed (no part ended FAIL)")
+    return (f"NESTEGG-PARTS RE-RUN: FAIL parts: {','.join(failed) or 'none'}; HOLD parts: {','.join(held) or 'none'}"
+            + (f"; {other} FAIL row(s) outside any part (see above; not fixed by re-running a part)" if other else "")
+            + f"; re-run only the FAIL parts: {cmd}"
+            + (" (add any of -NoDesktop, -Bundle, -ReadersOn, -Customized the first run used)" if failed else ""))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, required=True)
@@ -2141,9 +2200,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"scratch folders (this process only): pip cache {sc.get('PIP_CACHE_DIR', 'as set')}, temp {sc.get('TEMP', 'as set')}")
     PROBE_CFG.update(cfg.get("probe", {}))
     readers = []
+    failed_parts: list[str] = []  # the end line names them, with the command that re-runs only those
+    held_parts: list[str] = []
     for p in parts:
         f0, h0 = rep.fails, rep.holds
         build_part(rep, p, cfg, a.src, a.envs, a.dry_run, gpu, set(), sums)
+        if rep.fails > f0:
+            failed_parts.append(p["name"])
+        elif rep.holds > h0:
+            held_parts.append(p["name"])
         if is_reader(p) and not a.dry_run:  # a failed build is recorded as FAIL, never left on its last good entry
             outcome = "FAIL" if rep.fails > f0 else "HOLD" if rep.holds > h0 else "PASS"
             readers.append(reader_entry(rep, p, a.envs, outcome))
@@ -2159,6 +2224,7 @@ def main(argv: list[str] | None = None) -> int:
     if HOME_GAPS:
         rep.row("FAIL", "home copy", f"{len(HOME_GAPS)} placed file(s) have no home copy (FAIL rows above, e.g. "
                                      f"{', '.join(HOME_GAPS[:3])}); free space on the home copy's drive and run again")
+    print(rerun_line(failed_parts, held_parts, rep.fails, a.envs, a.src))
     counts = f"HOLD {rep.holds}, PASS {rep.passes}"
     if rep.fails:
         print(f"NESTEGG-PARTS: FAIL {rep.fails}, {counts}")
