@@ -8,6 +8,8 @@
 #   ... Install AdAstra.cmd -Bundle D:\AdAstra-RC-1       (the code from an offline bundle instead of GitHub)
 #   ... Install AdAstra.cmd -Src C:\dev                   (use clones already there: checked, never changed)
 #   ... Install AdAstra.cmd -NoDesktop                    (Start menu shortcuts only)
+#   ... Install AdAstra.cmd -Src C:\AdAstra\src -Only A,B (re-run only parts A and B into the same install, then
+#                                  phase 4; every other environment is reused, a rebuilt one is set aside, not deleted)
 #
 # It runs, in order, stopping at the first phase that FAILs (a HOLD carries on and is reported at the end):
 #   phase 1  Install-Prereqs.ps1   the Windows programs (Python 3.13, Git, GitHub CLI, Tesseract, Poppler, ...)
@@ -28,6 +30,7 @@ param(
     [string]$ReadersOn = '',
     [switch]$Customized,
     [switch]$NoDesktop,
+    [string]$Only = '',
     [switch]$DryRun
 )
 
@@ -134,6 +137,7 @@ if ($missing) {
     Write-Host ("TODO  phase 3 dry run not run: the code is not in {0} yet (a dry run downloads nothing)" -f $Src)
 } else {
     $a3 = @('-3.13', '-I', (Join-Path $here 'install_parts.py'), '--src', $Src, '--envs', $envs)
+    if ($Only) { $a3 += @('--only', $Only) }
     if ($DryRun) { $a3 += '--dry-run' }
     & py @a3
     $rc = $LASTEXITCODE

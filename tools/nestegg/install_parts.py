@@ -2011,6 +2011,20 @@ def print_test_env_names(cfg: dict, part_name: str, out=None) -> int:
     return 0
 
 
+def rerun_line(failed: list[str], held: list[str], fails: int, envs: Path, src: Path) -> str:
+    """One line before the result line: every part that ended FAIL or HOLD, and the exact command that re-runs only
+    the FAIL parts into the same install folder (every other environment and saved model is reused; an environment
+    being rebuilt is set aside, never deleted). FAIL rows outside a part (the reader record, home copies) are
+    counted, so a run whose FAILs are not all part FAILs never reads as covered by the command."""
+    root = envs.parent
+    other = fails - len(failed) if fails > len(failed) else 0
+    cmd = (f'"Install AdAstra.cmd" -InstallRoot "{root}" -Src "{src}" -Only {",".join(failed)}' if failed
+           else "none needed (no part ended FAIL)")
+    return (f"NESTEGG-PARTS RE-RUN: FAIL parts: {','.join(failed) or 'none'}; HOLD parts: {','.join(held) or 'none'}"
+            + (f"; {other} FAIL row(s) outside any part (see above; not fixed by re-running a part)" if other else "")
+            + f"; re-run only the FAIL parts: {cmd}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, required=True)
@@ -2055,9 +2069,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"scratch folders (this process only): pip cache {sc.get('PIP_CACHE_DIR', 'as set')}, temp {sc.get('TEMP', 'as set')}")
     PROBE_CFG.update(cfg.get("probe", {}))
     readers = []
+    failed_parts: list[str] = []  # the end line names them, with the command that re-runs only those
+    held_parts: list[str] = []
     for p in parts:
         f0, h0 = rep.fails, rep.holds
         build_part(rep, p, cfg, a.src, a.envs, a.dry_run, gpu, set(), sums)
+        if rep.fails > f0:
+            failed_parts.append(p["name"])
+        elif rep.holds > h0:
+            held_parts.append(p["name"])
         if is_reader(p) and not a.dry_run:  # a failed build is recorded as FAIL, never left on its last good entry
             outcome = "FAIL" if rep.fails > f0 else "HOLD" if rep.holds > h0 else "PASS"
             readers.append(reader_entry(rep, p, a.envs, outcome))
@@ -2073,6 +2093,7 @@ def main(argv: list[str] | None = None) -> int:
     if HOME_GAPS:
         rep.row("FAIL", "home copy", f"{len(HOME_GAPS)} placed file(s) have no home copy (FAIL rows above, e.g. "
                                      f"{', '.join(HOME_GAPS[:3])}); free space on the home copy's drive and run again")
+    print(rerun_line(failed_parts, held_parts, rep.fails, a.envs, a.src))
     counts = f"HOLD {rep.holds}, PASS {rep.passes}"
     if rep.fails:
         print(f"NESTEGG-PARTS: FAIL {rep.fails}, {counts}")
