@@ -143,6 +143,7 @@ if ($missing) {
     $rc = $LASTEXITCODE
     if ($rc -eq 2) { $holds += 'phase 3 (parts)' }
     elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 3 exit {0} (see the FAIL rows above); phase 4 not started" -f $rc) 1 }
+    if ($Only -and -not $DryRun) { $holds += ("phase 3 (partial re-run of {0}; other parts not re-checked)" -f $Only); Write-Host "NOTE  a partial run never ends PASS: every other part keeps its result from the earlier full run (read that run's NESTEGG-PARTS RE-RUN line); a clean PASS needs a full run" }
 }
 
 $fin = Join-Path $here 'install_finish.py'
@@ -182,6 +183,6 @@ elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 4 exit {0} (see the FA
 
 if ($DryRun) { Done 'NESTEGG-INSTALL: DRY RUN - nothing installed (see the TODO rows above)' 0 }
 if ($holds) {
-    Done ("NESTEGG-INSTALL: HOLD - installed, but {0} ended HOLD: a draft release, or parts that wait on a measurement or a decision (see the HOLD rows above)" -f ($holds -join ', ')) 2
+    Done ("NESTEGG-INSTALL: HOLD - installed, but {0} ended HOLD: a draft release, parts that wait on a measurement or a decision, or a partial -Only run (see the HOLD rows above)" -f ($holds -join ', ')) 2
 }
 Done 'NESTEGG-INSTALL: PASS' 0

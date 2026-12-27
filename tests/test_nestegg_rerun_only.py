@@ -41,3 +41,16 @@ def test_install_ps1_passes_only_to_phase_3() -> None:
     assert "if ($Only) { $a3 += @('--only', $Only) }" in ps
     assert ps.index("$a3 += @('--only', $Only)") < ps.index("& py @a3") < ps.index("$a4 = @(")
     assert "--only" not in ps.split("$a4 = @(")[1]  # phase 4 is the same whole-install finish either way
+
+
+def test_a_partial_run_never_ends_pass() -> None:
+    ps = (NESTEGG / "Install-AdAstra.ps1").read_text(encoding="utf-8")
+    hold = "if ($Only -and -not $DryRun) { $holds += (\"phase 3 (partial re-run of {0}; other parts not re-checked)\" -f $Only)"
+    assert hold in ps
+    assert ps.index("& py @a3") < ps.index(hold) < ps.index("$a4 = @(")  # counted before phase 4 and the result line
+    assert "or a partial -Only run" in ps
+
+
+def test_the_command_reminds_to_repeat_the_first_runs_flags(tmp_path: Path) -> None:
+    line = _mod().rerun_line(["MinerU"], [], 1, tmp_path / "envs", tmp_path / "src")
+    assert "-NoDesktop, -Bundle, -ReadersOn, -Customized" in line

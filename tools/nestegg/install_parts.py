@@ -2022,7 +2022,8 @@ def rerun_line(failed: list[str], held: list[str], fails: int, envs: Path, src: 
            else "none needed (no part ended FAIL)")
     return (f"NESTEGG-PARTS RE-RUN: FAIL parts: {','.join(failed) or 'none'}; HOLD parts: {','.join(held) or 'none'}"
             + (f"; {other} FAIL row(s) outside any part (see above; not fixed by re-running a part)" if other else "")
-            + f"; re-run only the FAIL parts: {cmd}")
+            + f"; re-run only the FAIL parts: {cmd}"
+            + (" (add any of -NoDesktop, -Bundle, -ReadersOn, -Customized the first run used)" if failed else ""))
 
 
 def main(argv: list[str] | None = None) -> int:
