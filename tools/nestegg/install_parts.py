@@ -1110,6 +1110,44 @@ def build_runtime_side_env(rep: Report, part: dict, repo: Path, needs: tuple[Pat
                 "recorded hash yet")
 
 
+TORCH_FREE = r'''
+import importlib, importlib.util, json, sys
+mod, _, cls = sys.argv[1].partition(":")
+out = {"torch_installed": importlib.util.find_spec("torch") is not None}
+try:
+    c = getattr(importlib.import_module(mod), cls)
+    out["requires_gpu"] = c.capabilities(c.__new__(c)).requires_gpu
+except Exception as e:
+    out["error"] = f"{type(e).__name__}: {e}"
+print(json.dumps(out))
+'''
+
+
+def torch_free_proof(rep: Report, part: dict, py: Path) -> bool:
+    """A part whose torch import is ignored must prove the ignore cannot hide a real need: in its own environment
+    torch is NOT installed, its lens still imports, and that lens declares requires_gpu=False (the only path to the
+    guarded torch import, conclave_lensrunner api.py _is_lens_runnable). Any other answer is a FAIL. Returns False on
+    FAIL so the probe row is not read as clean."""
+    if "torch" not in part.get("probe_ignore", {}):
+        return True
+    entry = part.get("torch_free_entry")
+    label = f"{part['name']} torch-free proof"
+    if not entry:
+        rep.row("FAIL", label, "torch is ignored by the probe but the part names no torch_free_entry to prove it")
+        return False
+    r = subprocess.run([py, "-I", "-c", TORCH_FREE, entry], env=local_env(), capture_output=True, text=True)
+    try:
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        rep.row("FAIL", label, f"the proof did not finish: {(r.stderr or r.stdout)[-200:]}")
+        return False
+    if got.get("error") or got.get("torch_installed") or got.get("requires_gpu") is not False:
+        rep.row("FAIL", label, f"{entry}: {got} (torch must be absent, the lens must import, requires_gpu must be False)")
+        return False
+    rep.row("PASS", label, f"{entry} imports with torch absent and declares requires_gpu=False")
+    return True
+
+
 def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: Path) -> None:
     # every in-repo distribution the part installs is probed, not only its roots: code a root pulls in
     # (e.g. the Bridge inside the launcher) runs in this environment too
@@ -1131,6 +1169,8 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
         if mod in third or mod not in glob_ign:  # a project-wide entry is printed only where the part imports it
             rep.row("INFO", f"{part['name']} not probed", f"{mod}: {why}")
     third = [t for t in third if t not in ignore]
+    if not torch_free_proof(rep, part, py):
+        return
     hold = part.get("hold", {})
     third = [t for t in third if t not in hold]
     for mod, why in sorted(hold.items()):
