@@ -2205,6 +2205,7 @@ def rerun_line(failed: list[str], held: list[str], fails: int, envs: Path, src: 
 
 
 def main(argv: list[str] | None = None) -> int:
+    ce.utf8_stdout()
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, required=True)
     ap.add_argument("--envs", type=Path, required=True)

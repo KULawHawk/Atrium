@@ -23,6 +23,9 @@
 # Every Windows security box, winget agreement and sign-in stays the person's own answer: this script never passes
 # -AssumeYes, never clicks, skips or avoids one. It deletes nothing, changes no Windows setting, reads no key.
 # Last line: NESTEGG-INSTALL: PASS | HOLD | FAIL (never a silent pass).
+# The same line and the result rows are also written to <InstallRoot>\out\LATEST_RESULT.txt (a fixed name to watch)
+# and to <InstallRoot>\out\RESULT_<UTC time>.txt; not for -DryRun. The previous LATEST_RESULT.txt is renamed
+# .kept-<time> first, never written over or deleted.
 param(
     [string]$InstallRoot = (Join-Path $env:USERPROFILE 'AdAstra'),
     [string]$Src = '',
@@ -68,7 +71,51 @@ $envs = Join-Path $InstallRoot 'envs'
 $repos = @('Conclave', 'locutus', 'sequoia', 'obsidian', 'atrium')
 $holds = @()
 
-function Done([string]$Line, [int]$Code) { Write-Host ''; Write-Host $Line; exit $Code }
+# Every result row the phases print is shown as before and kept for the result file. The Python phases are asked to
+# write UTF-8, line by line, since their output now comes through this pipe.
+$script:resultRows = New-Object System.Collections.Generic.List[string]
+$env:ADASTRA_UTF8_STDOUT = '1'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { Write-Host 'WARN  console encoding                could not be set to UTF-8; a path with unusual letters may show wrongly' }
+function Keep-Rows {
+    process {
+        $s = "$_"
+        Write-Host $s
+        if ($s -cmatch '^(PASS|FAIL|HOLD|WARN|INFO|TODO|NOTE|NESTEGG-[A-Z-]+:)(\s|$)') { $script:resultRows.Add($s) }
+    }
+}
+function Free-Name([string]$Stem, [string]$Ext) {
+    $p = "$Stem$Ext"
+    $n = 0
+    while (Test-Path -LiteralPath $p) { $n++; $p = "$Stem-$n$Ext" }
+    return $p
+}
+function Write-NewFile([string]$Path, [string]$Text) {
+    $f = [IO.File]::Open($Path, [IO.FileMode]::CreateNew)   # fails if the file exists: never writes over one
+    try { $b = [Text.Encoding]::UTF8.GetBytes($Text); $f.Write($b, 0, $b.Length) } finally { $f.Dispose() }
+}
+function Write-ResultFile([string]$Line) {
+    try {
+        $out = [IO.Path]::GetFullPath((Join-Path $InstallRoot 'out'))
+        [void][IO.Directory]::CreateDirectory($out)
+        $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
+        $text = ((@($Line, '', 'Result rows:') + $script:resultRows.ToArray()) -join "`r`n") + "`r`n"
+        Write-NewFile (Free-Name (Join-Path $out "RESULT_$stamp") '.txt') $text
+        $latest = Join-Path $out 'LATEST_RESULT.txt'
+        $new = Free-Name (Join-Path $out "LATEST_RESULT.txt.new-$stamp") ''
+        Write-NewFile $new $text
+        if (Test-Path -LiteralPath $latest) { [IO.File]::Move($latest, (Free-Name "$latest.kept-$stamp" '')) }
+        [IO.File]::Move($new, $latest)
+        Write-Host "RESULT-FILE: $latest"
+    } catch {
+        Write-Host ("WARN  result file                    could not be written under {0}: {1}" -f $InstallRoot, $_.Exception.Message)
+    }
+}
+function Done([string]$Line, [int]$Code) {
+    if (-not $DryRun) { Write-ResultFile $Line }
+    Write-Host ''; Write-Host $Line; exit $Code
+}
+# an error nothing above expected still ends with a FAIL line and a result file, never a silent stop
+trap { Done ("NESTEGG-INSTALL: FAIL - unexpected error: {0}" -f $_.Exception.Message) 1 }
 
 # Free space before each phase (reviewer 3, option A condition 6), so a low estimate stops between phases with the
 # numbers, never partway through a write. Phase 3's need is the worst case for a fresh install (models 59.1 GB and
@@ -108,7 +155,8 @@ Write-Host "=== phase 1 of 4: Windows programs ==="
 $p1 = @{ InstallRoot = $InstallRoot }
 if ($DryRun) { $p1.DryRun = $true }
 $last1 = ''
-& (Join-Path $here 'Install-Prereqs.ps1') @p1 *>&1 | ForEach-Object { $s = "$_"; Write-Host $s; if ($s -like 'NESTEGG-PREREQS:*') { $last1 = $s } }
+& (Join-Path $here 'Install-Prereqs.ps1') @p1 *>&1 | Keep-Rows
+if ($script:resultRows.Count) { $last1 = @($script:resultRows | Where-Object { $_ -like 'NESTEGG-PREREQS:*' } | Select-Object -Last 1) -join '' }
 if ($last1 -ne 'NESTEGG-PREREQS: PASS') {
     Done ("NESTEGG-INSTALL: FAIL - phase 1 ended '{0}'; phase 2 not started" -f $(if ($last1) { $last1 } else { 'with no result line' })) 1
 }
@@ -123,7 +171,7 @@ if ($checkOnly) {
     if ($Bundle) { $a2 += @('--bundle', $Bundle) }
     if ($DryRun) { $a2 += '--dry-run' }
 }
-& py @a2
+& py @a2 | Keep-Rows
 $rc = $LASTEXITCODE
 if ($rc -eq 2) { $holds += 'phase 2 (code)' }
 elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 2 exit {0} (see the FAIL rows above); phase 3 not started" -f $rc) 1 }
@@ -139,7 +187,7 @@ if ($missing) {
     $a3 = @('-3.13', '-I', (Join-Path $here 'install_parts.py'), '--src', $Src, '--envs', $envs)
     if ($Only) { $a3 += @('--only', $Only) }
     if ($DryRun) { $a3 += '--dry-run' }
-    & py @a3
+    & py @a3 | Keep-Rows
     $rc = $LASTEXITCODE
     if ($rc -eq 2) { $holds += 'phase 3 (parts)' }
     elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 3 exit {0} (see the FAIL rows above); phase 4 not started" -f $rc) 1 }
@@ -176,7 +224,7 @@ $a4 = @('-3.13', '-I', $fin, 'finish', '--root', $InstallRoot)
 if ($ReadersOn) { $a4 += @('--readers-on', $ReadersOn) }
 if ($NoDesktop) { $a4 += '--no-desktop' }
 if ($DryRun) { $a4 += '--dry-run' }
-& py @a4
+& py @a4 | Keep-Rows
 $rc = $LASTEXITCODE
 if ($rc -eq 2) { $holds += 'phase 4 (finish)' }
 elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 4 exit {0} (see the FAIL rows above)" -f $rc) 1 }

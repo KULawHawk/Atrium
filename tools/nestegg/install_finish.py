@@ -810,6 +810,7 @@ def final(rep: Report, tag: str, dry: bool = False) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ip.ce.utf8_stdout()
     ap = argparse.ArgumentParser(description="Nestegg phase 4 (finish) and the doctor")
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("finish")
