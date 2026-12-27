@@ -1401,16 +1401,18 @@ def mineru_own_config(envs: Path) -> Path:
 
 def mineru_cli_bin(envs: Path) -> Path:
     """The folder holding the MinerU program (the side environment envs\\_mineru_cli). The MinerU reader starts
-    ``mineru`` by name, so this folder must be on PATH wherever that reader runs."""
+    ``mineru`` by name, so this folder must be on PATH wherever that reader runs. It goes LAST on PATH: it also holds
+    that environment's python and pip, which must not shadow any other. A copy of ``mineru`` alone would not do: the
+    reader asks the python beside it which engine versions are installed, and refuses to run without that answer."""
     return Path(os.path.abspath(env_bin(envs / "_mineru_cli", "mineru").parent))
 
 
 def mineru_launcher_lines(envs: Path) -> list[str]:
     """The three lines every launcher carries: the install's own config, CONCLAVE_MINERU_MODELS_DIR cleared for
-    that window only (the reader would otherwise prefer it over the config), and the MinerU program's folder put on
-    PATH for that window. No Windows setting changes."""
+    that window only (the reader would otherwise prefer it over the config), and the MinerU program's folder added at
+    the end of PATH for that window. No Windows setting changes."""
     return [f'set "{MINERU_CONFIG_ENV}={mineru_own_config(envs)}"', f'set "{MINERU_MODELS_ENV}="',
-            f'set "PATH={mineru_cli_bin(envs)};%PATH%"']
+            f'set "PATH=%PATH%;{mineru_cli_bin(envs)}"']
 
 
 def add_prereq_paths(root: Path) -> list[str]:
@@ -1846,8 +1848,8 @@ def host_selftest(rep: Report, entries: list[dict], envs: Path, run_env: str = "
         rep.row("INFO", "reader host self-test", f"not run: {why}; LensRunner still hand-shakes every reader live at each run")
         return
     run_vars = local_env()
-    # the launchers put the MinerU program on PATH (mineru_launcher_lines); the pre-run check must see what a run sees
-    run_vars["PATH"] = os.pathsep.join(p for p in (str(mineru_cli_bin(envs)), run_vars.get("PATH", "")) if p)
+    # the launchers add the MinerU program at the end of PATH (mineru_launcher_lines); the pre-run check sees the same
+    run_vars["PATH"] = os.pathsep.join(p for p in (run_vars.get("PATH", ""), str(mineru_cli_bin(envs))) if p)
     for e in entries:
         if e["status"] == "FAIL" or not e.get("lens_ids"):
             continue
