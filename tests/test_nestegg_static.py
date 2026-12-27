@@ -363,3 +363,15 @@ def test_the_pwsh7_guard_relaunches_once_and_stops_in_every_other_case(tmp_path:
     rc, out = _run_guard(tmp_path, name, 5, stub, good, False)
     assert rc == 0 and "STUB-PWSH -NoProfile -ExecutionPolicy Bypass -File" in out and "-InstallRoot D:/y" in out and "-DryRun" in out
     assert "GUARD: PASSED THROUGH" not in out
+
+
+def test_windows_proof_cuts_done_and_its_result_writer_whole() -> None:
+    """ci_windows_proof row 10 runs Install-AdAstra.ps1's own Done; since v7c item 10 Done spans lines and calls
+    Write-ResultFile. A one-line cut left Done without its closing brace (CI saved-copy-pcc on #208)."""
+    import re as _re
+    proof = (NESTEGG / "ci_windows_proof.py").read_text(encoding="utf-8")
+    assert '("Write-ResultFile", "Done")' in proof
+    src = (NESTEGG / "Install-AdAstra.ps1").read_text(encoding="utf-8")
+    for f in ("Write-ResultFile", "Done"):
+        cut = _re.search(rf"(?ms)^function {f}\b.*?^\}}$", src).group(0)
+        assert cut.count("{") == cut.count("}"), f

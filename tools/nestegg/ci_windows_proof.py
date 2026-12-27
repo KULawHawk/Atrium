@@ -199,7 +199,9 @@ def ps_lines(work: Path, r: Rows) -> None:
     if not m:
         r.row("FAIL", "10 free-space lines (PowerShell)", "could not find the functions in Install-AdAstra.ps1")
         return
-    done = re.search(r"(?m)^function Done.*$", src).group(0)
+    # Done and the result-file writer it calls, each whole to its closing brace (Done spans lines since v7c item 10;
+    # Write-ResultFile catches its own errors, so a helper it lacks here only gives a WARN line, never a stop)
+    done = "\n".join(re.search(rf"(?ms)^function {f}\b.*?^\}}$", src).group(0) for f in ("Write-ResultFile", "Done"))
     pwsh = os.environ.get("ADASTRA_PWSH") or shutil.which("pwsh")   # PowerShell 7 only (PC-17); never the stock 5.1
     if not pwsh:
         r.row("FAIL", "10 free-space lines (PowerShell)", "PowerShell 7 (pwsh) was not found; set ADASTRA_PWSH to it")
