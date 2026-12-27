@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 
 # Same pattern as the launcher's key check (IN11_RUN.ps1) and RUN_WITH_ALLOWLIST_ENV rev3. Format only, never a value.
 KEY_LIKE = re.compile(r"(?i)(^|[_\-.])(KEY|KEYS|TOKEN|SECRET|PASSWORD|PASSWD|PIN|PAT|CREDENTIAL|CREDENTIALS|AUTH|COOKIE|SESSION|SAS|PRIVATE)($|[_\-.])|APIKEY|ACCESSKEY|TOKEN|SECRET|PASSW|CREDENTIAL")
@@ -44,6 +45,15 @@ def _norm(name: str) -> str:
     # as HF_HUB_DISABLE_IMPLıCIT_TOKEN would otherwise become the exempt name. A non-ASCII name is never normalised, so it never
     # equals an exempt name and stays key-named (stripped).
     return name.upper() if (_WIN and name.isascii()) else name
+
+
+def utf8_stdout(stream=None) -> None:
+    """When Install-AdAstra.ps1 pipes a phase's rows to keep them for LATEST_RESULT.txt (it sets ADASTRA_UTF8_STDOUT),
+    write them as UTF-8, a line at a time: a pipe would otherwise use the Windows code page (a path outside it would
+    raise) and hold rows back in a buffer."""
+    stream = stream or sys.stdout
+    if os.environ.get("ADASTRA_UTF8_STDOUT") == "1" and hasattr(stream, "reconfigure"):
+        stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
 
 
 def is_key_named(name: str) -> bool:

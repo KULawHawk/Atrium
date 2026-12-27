@@ -493,6 +493,80 @@ def test_keep_copy_never_overwrites_an_existing_kept_copy(tmp_path: Path, monkey
     assert (tmp_path / "s.json.kept-T").read_text() == "OLD"  # the earlier kept copy is untouched
 
 
+@pytest.mark.parametrize("key,run", [("harness.python", "python"), ("harness.reader_envs", "record")])
+def test_workbench_harness_replaces_a_stored_path_only_when_its_file_is_gone(tmp_path: Path, monkeypatch, capsys, key, run) -> None:
+    """IN-11 v6l (340): harness.python pointed at a drive that was gone and the Run button stayed broken. A missing
+    file is replaced, after a kept copy; a path whose file exists stays untouched."""
+    import subprocess
+    store: dict = {}
+    settings = tmp_path / "user_settings.json"
+    w = _wbh_with_fake_workbench(tmp_path, monkeypatch, store, settings)
+    _stub_guarded_run(monkeypatch, w, lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"presets": {}}\n', ""))
+    target = tmp_path / "new" / "target"
+    target.parent.mkdir()
+    target.write_text("")
+    go = (lambda: w.main(str(target))) if run == "python" else (lambda: w.reader_envs(str(target), "py"))
+
+    theirs = tmp_path / "theirs"  # exists: the person's choice stays, nothing is copied or saved
+    theirs.write_text("")
+    store[key] = str(theirs)
+    settings.write_text("EARLIER")
+    assert go() == 1 and store[key] == str(theirs) and settings.read_text() == "EARLIER"
+    assert not list(tmp_path.glob("*.kept-*")) and "REPLACED" not in capsys.readouterr().out
+
+    gone = str(tmp_path / "gone-drive" / "python.exe")
+    store[key] = gone
+    assert go() == 0 and store[key] == str(target)
+    kept = list(tmp_path.glob("user_settings.json.kept-*"))
+    assert len(kept) == 1 and kept[0].read_text() == "EARLIER"  # copied before the write
+    out = [ln for ln in capsys.readouterr().out.splitlines() if "REPLACED" in ln]
+    assert len(out) == 1 and gone in out[0] and str(target) in out[0]
+
+
+def test_a_replaced_setting_is_shown_as_a_warn_row(capsys) -> None:
+    m = _mod()
+    rep = m.Report()
+    m.replaced_rows(rep, "workbench Run button", "WORKBENCH-KEPT: x\nWORKBENCH-HARNESS: REPLACED harness.python: a -> b\nok\n")
+    out = capsys.readouterr().out
+    assert rep.fails == 0 and "harness.python: a -> b; earlier settings kept at x" in out  # R3b N3: undo is one step
+    m.replaced_rows(rep, "reader switch", "WORKBENCH-KEPT: k2\nWORKBENCH-READER-ENVS: REPLACED harness.reader_envs: c -> d\n")
+    out = capsys.readouterr().out
+    assert "WARN" in out and "harness.reader_envs: c -> d; earlier settings kept at k2" in out  # R3b N2
+
+
+@pytest.mark.parametrize("key,run", [("harness.python", "python"), ("harness.reader_envs", "record")])
+def test_workbench_harness_never_replaces_a_relative_stored_value(tmp_path: Path, monkeypatch, capsys, key, run) -> None:
+    """R3b N2 on #208: only an ABSOLUTE path with nothing there counts as gone; a bare or relative value stays."""
+    import subprocess
+    store: dict = {}
+    settings = tmp_path / "user_settings.json"
+    w = _wbh_with_fake_workbench(tmp_path, monkeypatch, store, settings)
+    _stub_guarded_run(monkeypatch, w, lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"presets": {}}\n', ""))
+    target = tmp_path / "new" / "target"
+    target.parent.mkdir()
+    target.write_text("")
+    store[key] = "relative-nowhere/python.exe"
+    settings.write_text("EARLIER")
+    go = w.main(str(target)) if run == "python" else w.reader_envs(str(target), "py")
+    assert go == 1 and store[key] == "relative-nowhere/python.exe" and settings.read_text() == "EARLIER"
+    assert not list(tmp_path.glob("*.kept-*")) and "REPLACED" not in capsys.readouterr().out
+
+
+def test_workbench_harness_does_not_replace_when_the_new_python_is_missing_too(tmp_path: Path, monkeypatch, capsys) -> None:
+    """R3b N2 on #208: a gone stored harness.python is replaced only by a python that exists."""
+    import subprocess
+    store: dict = {}
+    settings = tmp_path / "user_settings.json"
+    w = _wbh_with_fake_workbench(tmp_path, monkeypatch, store, settings)
+    _stub_guarded_run(monkeypatch, w, lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"presets": {}}\n', ""))
+    gone = str(tmp_path / "gone-drive" / "python.exe")
+    store["harness.python"] = gone
+    settings.write_text("EARLIER")
+    assert w.main(str(tmp_path / "also-missing" / "python.exe")) == 1
+    assert store["harness.python"] == gone and settings.read_text() == "EARLIER" and not list(tmp_path.glob("*.kept-*"))
+    assert "REPLACED" not in capsys.readouterr().out
+
+
 def test_engine_file_is_read_and_must_equal_the_saved_list(tmp_path, monkeypatch, capsys) -> None:
     m = _mod()
     f = tmp_path / "engine_requirements.txt"
@@ -793,6 +867,27 @@ def test_reader_host_selftest_finds_the_mineru_program_on_path(tmp_path, monkeyp
         exe.chmod(0o755)
     monkeypatch.setenv("PATH", os.pathsep.join([str(theirs.parent), os.environ["PATH"]]))
     ok = f"bool(shutil.which('mineru')) and shutil.which('shared-tool').startswith({str(theirs.parent)!r})"
+    _fake_run_env(envs, "import shutil\n" + _HOST.format(ok=ok))
+    rep = m.Report()
+    e = m.reader_entry(rep, _reader_part("Fake"), envs, "PASS")
+    m.host_selftest(rep, [e], envs)
+    assert e["status"] == "PASS" and e["host_selftest"]["ok"] is True and rep.fails == 0
+
+
+def test_reader_host_selftest_finds_the_marker_program_on_path(tmp_path, monkeypatch) -> None:
+    """IN-11 v6l row 44: the MarkerPdf pre-run check finds ``marker_single`` with shutil.which; the self-test must see
+    what a launcher sees, and a program already on PATH still wins over one in the Marker environment."""
+    m = _mod()
+    monkeypatch.setattr(m, "LOCKS", tmp_path / "locks")
+    envs = tmp_path / "envs"
+    _fake_env(envs, "Fake")
+    mine, theirs = m.env_bin(envs / "_marker_cli", "shared-tool"), m.env_bin(tmp_path / "earlier", "shared-tool")
+    for exe in (m.env_bin(envs / "_marker_cli", "marker_single"), mine, theirs):
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("", encoding="utf-8")
+        exe.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(theirs.parent), os.environ["PATH"]]))
+    ok = f"bool(shutil.which('marker_single')) and shutil.which('shared-tool').startswith({str(theirs.parent)!r})"
     _fake_run_env(envs, "import shutil\n" + _HOST.format(ok=ok))
     rep = m.Report()
     e = m.reader_entry(rep, _reader_part("Fake"), envs, "PASS")
@@ -1809,13 +1904,15 @@ def test_capture_launcher_text_carries_the_mineru_lines(tmp_path: Path) -> None:
 def test_mineru_launcher_lines_point_at_the_install_config(tmp_path: Path) -> None:
     """Decision 102 A: every launcher sets MINERU_TOOLS_CONFIG_JSON to the install's own file and clears
     CONCLAVE_MINERU_MODELS_DIR for its window only. Each also adds the MinerU program's folder to PATH (the reader
-    starts ``mineru`` by name; IN-18 stand-in: "program 'mineru' is not installed"), at the END: that folder holds a
+    starts ``mineru`` by name; IN-18 stand-in: "program 'mineru' is not installed"), and the Marker program's folder
+    (the MarkerPdf reader starts ``marker_single`` by name; IN-11 v6l row 44), both at the END: those folders hold a
     python and pip too, which must not shadow any other."""
     m = _mod()
     envs = tmp_path / "envs"
     cli = envs / "_mineru_cli" / ("Scripts" if m.WIN else "bin")
+    marker = envs / "_marker_cli" / ("Scripts" if m.WIN else "bin")
     assert m.mineru_launcher_lines(envs) == [f'set "MINERU_TOOLS_CONFIG_JSON={envs / "_models" / "mineru" / "mineru.json"}"',
-                                             'set "CONCLAVE_MINERU_MODELS_DIR="', f'set "PATH=%PATH%;{cli}"']
+                                             'set "CONCLAVE_MINERU_MODELS_DIR="', f'set "PATH=%PATH%;{cli};{marker}"']
 
 
 def test_phase1_tool_folders_go_first_on_path_for_this_process_only(tmp_path: Path, monkeypatch) -> None:
@@ -3012,3 +3109,37 @@ def test_settings_dir_child_sees_the_override_variable_the_manifest_names(tmp_pa
         assert str(got).replace("\\", "/") == want, (sd["env_names"], got)
     nonames = {"env": "_marker_cli", "code": probe}                                    # an entry naming nothing gets nothing
     assert str(m._settings_dir(tmp_path / "envs", nonames, log)) == "unset|unset|unset"
+
+
+_FULL = "MEASURED in proof run r1 (x86 pod; this list equals that run's freeze exactly)"
+
+
+@pytest.mark.parametrize("status,plat,want", [
+    (_FULL, "win_amd64", "PASS"),                                     # IN-11 v6l rows 2 and 3: was HOLD
+    ("MATCHED to pod freeze f.txt", "win_amd64", "PASS"),
+    ("MEASURED, partly; this list equals that run's freeze exactly", "win_amd64", "HOLD"),  # only the full form counts
+    ("RESOLVED TODAY, NOT MEASURED", "win_amd64", "HOLD"),
+    (_FULL, "linux_aarch64", "HOLD"),                                 # measured on x86 only
+])
+def test_side_env_passes_on_a_measured_list_as_well_as_a_matched_one(tmp_path, monkeypatch, capsys, status, plat, want) -> None:
+    """Decision 80: MEASURED (full form) and MATCHED are equivalent for passing, for a side environment too."""
+    m = _mod()
+    monkeypatch.setattr(m, "PLAT", plat)
+    locks = tmp_path / "locks"
+    (locks / "lists").mkdir(parents=True)
+    (locks / "lists" / "_eng_cli_py3.13.txt").write_text("tool==2.0\n", encoding="utf-8")
+    (locks / "LIST_STATUS.txt").write_text(f"_eng_cli_py3.13.txt: {status}\n", encoding="utf-8")
+    monkeypatch.setattr(m, "LOCKS", locks)
+    monkeypatch.setattr(m, "base_python", lambda v: ["py"])
+    monkeypatch.setattr(m, "run", lambda *a, **k: 0)
+    monkeypatch.setattr(m, "lock_reqs", lambda *a: (["tool==2.0 --hash=sha256:aa"], []))
+    monkeypatch.setattr(m, "load_sums", lambda win: {})
+    monkeypatch.setattr(m, "locked_install", lambda *a: False)
+    exe = m.env_bin(tmp_path / "envs" / "_eng_cli", "tool")
+    exe.parent.mkdir(parents=True)
+    exe.write_text("", encoding="utf-8")
+    se = {"name": "eng", "python": "3.13", "packages": ["tool==2.0"], "check": ["tool", "--help"]}
+    rep = m.Report()
+    m.side_envs(rep, {"name": "P", "side_env": se}, tmp_path, tmp_path / "envs", tmp_path / "l", Path("py"))
+    out = capsys.readouterr().out
+    assert rep.fails == 0 and (rep.passes, rep.holds) == ((1, 0) if want == "PASS" else (0, 1)), out

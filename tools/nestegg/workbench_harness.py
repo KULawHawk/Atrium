@@ -9,7 +9,9 @@ setting would fail at Run. This script:
 
 1. writes ``harness.python`` = the harness part's interpreter into the Workbench's user settings file, using the
    Workbench's own save function, only when the setting is blank or already that value (a different value the
-   person chose is never overwritten: that is a loud failure for them to look at);
+   person chose is never overwritten: that is a loud failure for them to look at). One exception (IN-11 v6l): a
+   stored path whose file does not exist (an install or drive that is gone) cannot run anything, so the settings file
+   is copied first, that one value is replaced, and a ``WORKBENCH-HARNESS: REPLACED`` line names the old and new path;
 2. reads it back through the Workbench's own resolver (harness_python_reader over the same layers Mission
    Control builds), so the check sees exactly what Run will see;
 3. starts that interpreter with ``-m conclave_harness_adapters.pipeline_run --help``.
@@ -20,7 +22,8 @@ Second use, after a whole install passes:  python workbench_harness.py --reader-
 
 Turns on ``harness.reader_envs`` (Decision 8 A: each reader is checked and run from its own environment, so the
 installed app is no longer limited to what the harness environment itself carries). Same rules as above: written
-only when blank or already that file (a value the person chose is never overwritten), read back through the
+only when blank or already that file (a value the person chose is never overwritten, except a path whose file does
+not exist, replaced the same way with a ``WORKBENCH-READER-ENVS: REPLACED`` line), read back through the
 Workbench's own resolver, then proved by running the preset probe exactly as Mission Control will
 (``-m conclave_harness_adapters.preset_probe --reader-envs <file>``). Prints ``WORKBENCH-READER-ENVS: OK|FAIL ...``.
 If the probe fails, a value this run wrote is put back to empty (off). Undo at any time: clear "Reader
@@ -68,6 +71,12 @@ def keep_copy(path) -> str | None:
     raise OSError(f"could not find a free kept-copy name next to {path}")
 
 
+def file_gone(value: str) -> bool:
+    """True only for a full path where nothing exists. A bare command name or relative value is left as the person
+    typed it."""
+    return os.path.isabs(value) and not os.path.exists(value)
+
+
 def main(harness_py: str) -> int:
     from conclave_workbench.pages.settings.catalog import HARNESS_PYTHON_KEY, phase_a_defaults, workbench_schema
     from conclave_workbench.pages.settings.provenance import Scope, ScopeLayer
@@ -86,6 +95,11 @@ def main(harness_py: str) -> int:
     if current is None:
         keep_copy(path)
         save_user_value(path, HARNESS_PYTHON_KEY, target)
+    elif os.path.normcase(os.path.abspath(current)) != os.path.normcase(target) and file_gone(current) \
+            and os.path.isfile(target):
+        keep_copy(path)
+        save_user_value(path, HARNESS_PYTHON_KEY, target)
+        print(f"WORKBENCH-HARNESS: REPLACED harness.python: {current} (no file there) -> {target}")
     elif os.path.normcase(os.path.abspath(current)) != os.path.normcase(target):
         print(f"WORKBENCH-HARNESS: FAIL harness.python is already set to {current}, not the installed harness "
               f"environment {target}; left unchanged (change it in Settings > Harness, or clear it and re-run)")
@@ -125,10 +139,13 @@ def reader_envs(record: str, harness_py: str) -> int:
         print(f"WORKBENCH-READER-ENVS: FAIL {target} does not exist; harness.reader_envs left as it was")
         return 1
     current = harness_reader_envs_reader(schema, layers)()
-    wrote = current is None
+    stale = current is not None and file_gone(current) and os.path.normcase(os.path.abspath(current)) != os.path.normcase(target)
+    wrote = current is None or stale
     if wrote:
         keep_copy(path)
         save_user_value(path, HARNESS_READER_ENVS_KEY, target)
+        if stale:
+            print(f"WORKBENCH-READER-ENVS: REPLACED harness.reader_envs: {current} (no file there) -> {target}")
     elif os.path.normcase(os.path.abspath(current)) != os.path.normcase(target):
         print(f"WORKBENCH-READER-ENVS: FAIL harness.reader_envs is already set to {current}, not {target}; "
               f"left unchanged (change it in Settings > Harness, or clear it and re-run)")
@@ -149,7 +166,9 @@ def reader_envs(record: str, harness_py: str) -> int:
             keep_copy(path)
             save_user_value(path, HARNESS_READER_ENVS_KEY, "")
         print(f"WORKBENCH-READER-ENVS: FAIL the preset probe with --reader-envs {seen} exited {r.returncode}: "
-              f"{tail[0][:200]}; " + ("harness.reader_envs put back off" if wrote else
+              f"{tail[0][:200]}; " + (("harness.reader_envs put back off (empty), not to the earlier missing path "
+                                       f"{current}; the earlier settings are in the kept copy" if stale else
+                                       "harness.reader_envs put back off") if wrote else
               "harness.reader_envs is STILL ON (an earlier install set it to this same file; this run did not "
               "change it). Readers may not start: clear \"Reader environments record\" in Settings > Harness to turn it off"))
         return 1

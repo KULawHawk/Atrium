@@ -978,9 +978,9 @@ def side_envs(rep: Report, part: dict, src: Path, envs: Path, log: Path, py: Pat
         st = list_status(lst)
         if not ok:
             rep.row("FAIL", label, f"{se['check'][0]} does not run ({len(lines)} locked packages, see {log})")
-        elif st.startswith("MATCHED") and PLAT in MEASURED_ON:
+        elif list_is_measured(st) and PLAT in MEASURED_ON:
             rep.row("PASS", label, f"{se['check'][0]} runs ({len(lines)} locked packages); list measured")
-        elif st.startswith("MATCHED"):
+        elif list_is_measured(st):
             rep.row("HOLD", label, f"{se['check'][0]} runs ({len(lines)} locked packages); {not_measured_here(st)}")
         else:
             rep.row("HOLD", label, f"{se['check'][0]} runs ({len(lines)} locked packages); locked, not measured: {st}")
@@ -1193,6 +1193,16 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
         rep.row("PASS", f"{part['name']} load check", f"{len(pkgs)} packages and {len(third)} outside modules import")
 
 
+def replaced_rows(rep: Report, label: str, stdout: str) -> None:
+    """A setting workbench_harness.py replaced (its stored file was gone) is shown on screen, old and new path."""
+    kept = ""
+    for ln in stdout.splitlines():
+        if ln.startswith("WORKBENCH-KEPT: "):  # printed before the replace; undo is copying this file back
+            kept = ln.split(": ", 1)[1].strip()
+        if ln.startswith(("WORKBENCH-HARNESS: REPLACED ", "WORKBENCH-READER-ENVS: REPLACED ")):
+            rep.row("WARN", label, ln.split("REPLACED ", 1)[1] + (f"; earlier settings kept at {kept}" if kept else ""))
+
+
 RUN_BUTTON: dict[str, bool] = {}  # this run's Run-button result per Workbench part (the reader_envs switch needs a PASS)
 
 
@@ -1210,6 +1220,7 @@ def harness(rep: Report, part: dict, envs: Path, py: Path, log: Path) -> None:
     out = (r.stdout.strip().splitlines() or [r.stderr.strip()[-200:]])[-1]
     with open(log, "a", encoding="utf-8") as fh:
         fh.write(r.stdout + r.stderr)
+    replaced_rows(rep, label, r.stdout)
     if r.returncode == 0 and out.startswith("WORKBENCH-HARNESS: OK"):
         rep.row("PASS", label, out.removeprefix("WORKBENCH-HARNESS: "))
         RUN_BUTTON[part["name"]] = True
@@ -1407,12 +1418,19 @@ def mineru_cli_bin(envs: Path) -> Path:
     return Path(os.path.abspath(env_bin(envs / "_mineru_cli", "mineru").parent))
 
 
+def marker_cli_bin(envs: Path) -> Path:
+    """The folder holding the Marker program (the side environment envs\\_marker_cli). The MarkerPdf reader starts
+    ``marker_single`` by name (shutil.which), so this folder must be on PATH wherever that reader runs. LAST on PATH,
+    for the same reason as mineru_cli_bin: it also holds that environment's python and pip."""
+    return Path(os.path.abspath(env_bin(envs / "_marker_cli", "marker_single").parent))
+
+
 def mineru_launcher_lines(envs: Path) -> list[str]:
     """The three lines every launcher carries: the install's own config, CONCLAVE_MINERU_MODELS_DIR cleared for
-    that window only (the reader would otherwise prefer it over the config), and the MinerU program's folder added at
-    the end of PATH for that window. No Windows setting changes."""
+    that window only (the reader would otherwise prefer it over the config), and the MinerU and Marker programs' folders
+    added at the end of PATH for that window. No Windows setting changes."""
     return [f'set "{MINERU_CONFIG_ENV}={mineru_own_config(envs)}"', f'set "{MINERU_MODELS_ENV}="',
-            f'set "PATH=%PATH%;{mineru_cli_bin(envs)}"']
+            f'set "PATH=%PATH%;{mineru_cli_bin(envs)};{marker_cli_bin(envs)}"']
 
 
 def add_prereq_paths(root: Path) -> list[str]:
@@ -1848,8 +1866,10 @@ def host_selftest(rep: Report, entries: list[dict], envs: Path, run_env: str = "
         rep.row("INFO", "reader host self-test", f"not run: {why}; LensRunner still hand-shakes every reader live at each run")
         return
     run_vars = local_env()
-    # the launchers add the MinerU program at the end of PATH (mineru_launcher_lines); the pre-run check sees the same
-    run_vars["PATH"] = os.pathsep.join(p for p in (run_vars.get("PATH", ""), str(mineru_cli_bin(envs))) if p)
+    # the launchers add the MinerU and Marker programs at the end of PATH (mineru_launcher_lines); the pre-run check
+    # sees the same
+    run_vars["PATH"] = os.pathsep.join(p for p in (run_vars.get("PATH", ""), str(mineru_cli_bin(envs)),
+                                                   str(marker_cli_bin(envs))) if p)
     for e in entries:
         if e["status"] == "FAIL" or not e.get("lens_ids"):
             continue
@@ -1934,6 +1954,7 @@ def turn_on_reader_envs(rep: Report, record: Path, envs: Path, parts: list[dict]
     r = subprocess.run([wpy, "-I", HERE / "workbench_harness.py", "--reader-envs", str(record), str(hpy)],
                        env=local_env(), capture_output=True, text=True)
     out = (r.stdout.strip().splitlines() or [r.stderr.strip()[-200:]])[-1]
+    replaced_rows(rep, label, r.stdout)
     if r.returncode == 0 and out.startswith("WORKBENCH-READER-ENVS: OK"):
         part_note = f" ({len(notok)} not usable, listed above)" if notok else ""
         rep.row("PASS", label, f"harness.reader_envs on: {len(passed)} readers usable{part_note}; "
@@ -2187,6 +2208,7 @@ def rerun_line(failed: list[str], held: list[str], fails: int, envs: Path, src: 
 
 
 def main(argv: list[str] | None = None) -> int:
+    ce.utf8_stdout()
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", type=Path, required=True)
     ap.add_argument("--envs", type=Path, required=True)

@@ -363,3 +363,14 @@ def test_the_pwsh7_guard_relaunches_once_and_stops_in_every_other_case(tmp_path:
     rc, out = _run_guard(tmp_path, name, 5, stub, good, False)
     assert rc == 0 and "STUB-PWSH -NoProfile -ExecutionPolicy Bypass -File" in out and "-InstallRoot D:/y" in out and "-DryRun" in out
     assert "GUARD: PASSED THROUGH" not in out
+
+
+def test_done_stays_one_line_for_the_windows_proof_and_comes_before_the_trap() -> None:
+    """ci_windows_proof check 10 cuts Done out of Install-AdAstra.ps1 by its first line (R3b B1 on #208), and the
+    hoisted trap needs Done defined before anything can fail (R3b N1)."""
+    import re as _re
+    src = (NESTEGG / "Install-AdAstra.ps1").read_text(encoding="utf-8")
+    line = _re.search(r"(?m)^function Done.*$", src).group(0)
+    assert line.count("{") == line.count("}") and "& $script:WriteResult $Line" in line
+    body = src.split("\n)\n", 1)[1]  # after the param block
+    assert body.index("function Done") < body.index("$ErrorActionPreference = 'Stop'") < body.index("\ntrap {")

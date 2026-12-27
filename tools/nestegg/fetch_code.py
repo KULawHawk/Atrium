@@ -348,6 +348,7 @@ def make_bundle(clones: Path, out: Path, pins: dict, rep: Report) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ce.utf8_stdout()
     ap = argparse.ArgumentParser(description="Nestegg phase 2: the five repos at one release")
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fetch")
