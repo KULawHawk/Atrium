@@ -151,8 +151,8 @@ jobs:
         # The file is named by its pinned sha256 and re-hashed by htrlens_models.py before use; a cache hit is never
         # trusted unchecked. On a miss the script tries the saved copies, then Zenodo (3 tries), and FAILs loudly,
         # naming each source, if none gives the pinned bytes. The cache only fills after a verified run.
-        # In this job the saved-copy releases are skipped (no gh sign-in; this repository's token cannot read the
-        # private saved-copies repository), so here the sources are the cache and Zenodo.
+        # The fetch step below reads the saved copies with the read-only secret SAVED_COPIES_READ_TOKEN (Decision 115 A);
+        # the measure step never does (measure mode skips the saved copies by design).
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/kraken-cache
@@ -178,13 +178,29 @@ jobs:
         env:
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
           NESTEGG_KRAKEN_CACHE_DIR: ${{ runner.temp }}/kraken-cache
+          # Decision 115 A (Jake 12/27/2026): a fine-grained, read-only token for adastra-saved-copies only, given to this
+          # one step so gh can read the private saved-copies release. A pull request from a fork never gets it.
+          GH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.SAVED_COPIES_READ_TOKEN || '' }}
+          IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           $ErrorActionPreference = 'Continue'
+          if ($env:IS_FORK_PR -eq 'true') {
+            Write-Host 'INFO saved copies: not read (a pull request from a fork gets no token); sources are the cache, Hugging Face and Zenodo'
+          } elseif (-not $env:GH_TOKEN) {
+            Write-Host 'FAIL: the secret SAVED_COPIES_READ_TOKEN is missing or empty (repository Settings, Secrets, Actions)'; exit 1
+          } else {
+            gh api repos/KULawHawk/adastra-saved-copies --silent 2>$null
+            if ($LASTEXITCODE -ne 0) { Write-Host 'FAIL: SAVED_COPIES_READ_TOKEN cannot read KULawHawk/adastra-saved-copies (expired, revoked or wrong repository scope); make a new one and replace the secret'; exit 1 }
+            Write-Host 'INFO saved copies: SAVED_COPIES_READ_TOKEN reads KULawHawk/adastra-saved-copies'
+          }
           $m = Get-Content tools\nestegg\htrlens_models.json -Raw
           if ($m -match '"sha256": null') { Write-Host 'FAIL: a pin in htrlens_models.json is empty; copy it from the measure step'; exit 1 }
           $t0 = Get-Date
           python -I tools\nestegg\htrlens_models.py --load-check direct *>&1 | Tee-Object -Variable o
           Write-Host ("TIMING fetch-verify-load {0:N0} s" -f ((Get-Date) - $t0).TotalSeconds)
+          # INFO only (changes no pass rule): where each model file came from on the first run
+          $src = @($o | Where-Object { "$_" -match '(Kraken|TrOCR) source' })
+          if ($src.Count) { $src | ForEach-Object { Write-Host "INFO source: $_" } } else { Write-Host 'INFO source: TrOCR from Hugging Face (no saved-copy line)' }
           $v = ($o | Where-Object { "$_" -match '^NESTEGG-HTRLENS: ' } | Select-Object -Last 1)
           if ("$v" -ne 'NESTEGG-HTRLENS: PASS') { Write-Host "FAIL: $v"; exit 1 }
           # second run must verify from the cache without downloading again

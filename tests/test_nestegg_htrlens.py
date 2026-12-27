@@ -257,3 +257,20 @@ def test_saved_copies_leg_says_why_it_gave_nothing(tmp_path: Path, monkeypatch, 
     assert m._from_saved_copies(rep, k, tmp_path) is None and rep.fails == 0
     out = capsys.readouterr().out
     assert "WARN" in out and "saved models release: GitHub CLI not signed in" in out and "SAVED-COPY:" not in out
+
+
+def test_saved_copies_token_reaches_only_the_fetch_step_never_a_fork_and_fails_by_name() -> None:
+    """Decision 115 A (12/27/2026): SAVED_COPIES_READ_TOKEN lets the fetch step read the private saved copies.
+    Only that step gets it, a fork pull request never does, and a missing or unusable token FAILs by name."""
+    wf = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "nestegg-windows.yml").read_text(encoding="utf-8")
+    assert wf.count("secrets.SAVED_COPIES_READ_TOKEN") == 1
+    assert wf.count("GH_TOKEN:") == 1
+    job = wf.split("  htrlens-models:", 1)[1].split("\n  phase2-parts:", 1)[0]
+    fetch = job.split("- name: Fetch, verify and load offline", 1)[1].split("\n      - name:", 1)[0]
+    assert "secrets.SAVED_COPIES_READ_TOKEN" in fetch
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in fetch.split("GH_TOKEN:", 1)[1].split("\n", 1)[0]
+    assert "FAIL: the secret SAVED_COPIES_READ_TOKEN is missing or empty" in fetch
+    assert "FAIL: SAVED_COPIES_READ_TOKEN cannot read KULawHawk/adastra-saved-copies" in fetch
+    assert "gh api repos/KULawHawk/adastra-saved-copies --silent" in fetch
+    assert "$env:GH_TOKEN\"" not in fetch and "Write-Host $env:GH_TOKEN" not in fetch  # never printed
+    assert 'if ("$v" -ne \'NESTEGG-HTRLENS: PASS\')' in fetch  # pass rule unchanged
