@@ -338,7 +338,8 @@ def launchers(rep: Report, lay: Layout, dry: bool) -> dict[str, Path]:
         if dest.exists() and BIN_MARK not in dest.read_text(encoding="utf-8", errors="replace"):
             rep.row("FAIL", f"launcher {part}", f"{dest} exists and was not written by this installer; left untouched")
             continue
-        body = ["@echo off", BIN_MARK, "setlocal", *_tool_lines(found), 'set "PYTHONPATH="', "set PYTHONUTF8=1",
+        body = ["@echo off", BIN_MARK, "setlocal", *_tool_lines(found), *ip.mineru_launcher_lines(lay.envs),
+                'set "PYTHONPATH="', "set PYTHONUTF8=1",
                 f'start "" "{exe}" %*']
         try:
             lay.bin.mkdir(parents=True, exist_ok=True)
@@ -639,6 +640,44 @@ def doctor_reader_record(rep: Report, lay: Layout) -> None:
         rep.row("WARN", "readers not installed", ", ".join(notok))
 
 
+def doctor_mineru_config(rep: Report, lay: Layout) -> None:
+    """Decision 102 A: the MinerU reader reads only the install's own config, through the launchers. Every launcher
+    this installer wrote (bin\\ and phase 3's capture launchers) must set MINERU_TOOLS_CONFIG_JSON to that file; one
+    that does not is a FAIL. With the MinerU part installed, the file must exist and name a models-dir.pipeline
+    folder that exists. A mineru.json in the home folder is only reported, never read or touched."""
+    label = "MinerU config"
+    want = ip.mineru_launcher_lines(lay.envs)
+    seen = bad = 0
+    for _, _, _, capture in APPS:
+        for f, mark in ((lay.bin / capture, BIN_MARK), (lay.root / capture, ip.LAUNCHER_MARK)):
+            if not f.is_file():
+                continue
+            text = f.read_text(encoding="utf-8", errors="replace")
+            if mark not in text:
+                continue  # not written by this installer; never judged or changed here
+            seen += 1
+            lines = [ln.strip() for ln in text.splitlines()]
+            if not all(w in lines for w in want):
+                bad += 1
+                rep.row("FAIL", label, f"{f} does not point MinerU at {ip.mineru_own_config(lay.envs)} "
+                                       "(run the installer again to rewrite its launchers)")
+    home = Path.home() / "mineru.json"
+    if home.exists():
+        rep.row("INFO", label, f"{home} exists; Ad Astra does not read it and left it untouched")
+    parts, _ = parts_state(lay)
+    if not any(r["part"] == "MinerU" and r["verified"] for r in parts):
+        rep.row("INFO", label, "the MinerU part is not installed here; its config is not checked")
+        return
+    cfg = ip.mineru_own_config(lay.envs)
+    pdir = ip._mineru_pipeline_of(cfg)
+    if pdir is None:
+        rep.row("FAIL", label, f"{cfg} is missing or names no models-dir.pipeline (run the installer again)")
+    elif not pdir.is_dir():
+        rep.row("FAIL", label, f"{cfg} names {pdir}, which is not there (run the installer again)")
+    elif not bad:
+        rep.row("PASS", label, f"{cfg} names {pdir}; {seen} launcher(s) point MinerU at it")
+
+
 def doctor_home_copy(rep: Report, lay: Layout) -> None:
     """Every home-copy file hashed again, each named linked or separate (reviewer 3, option A condition 1)."""
     sc = ip._saved_copies()
@@ -670,6 +709,8 @@ def doctor(rep: Report, lay: Layout, shell=None) -> None:
     else:
         rep.row("PASS", "parts", f"all {len(parts)} have a verified environment")
     doctor_reader_record(rep, lay)
+    print("--- MinerU config")
+    doctor_mineru_config(rep, lay)
     print("--- home copy")
     doctor_home_copy(rep, lay)
     print("--- settings")

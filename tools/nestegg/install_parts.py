@@ -1313,46 +1313,73 @@ MINERU_MODELS_ENV = "CONCLAVE_MINERU_MODELS_DIR"
 MINERU_CONFIG_ENV = "MINERU_TOOLS_CONFIG_JSON"
 
 
-def _mineru_pipeline_dir() -> tuple[str, Path | None, Path]:
-    """Where the MinerU reader looks, in its own order (bundle_inspector._read_mineru_models_pipeline_dir):
-    CONCLAVE_MINERU_MODELS_DIR, then MINERU_TOOLS_CONFIG_JSON, then ~/mineru.json. Returns (source, dir, config)."""
-    cfg = Path(os.environ.get(MINERU_CONFIG_ENV) or Path.home() / "mineru.json")
-    if os.environ.get(MINERU_MODELS_ENV):
-        return MINERU_MODELS_ENV, Path(os.environ[MINERU_MODELS_ENV]), cfg
+def mineru_own_config(envs: Path) -> Path:
+    """Decision 102 A (Jake, 12:27 AM CT 12/27: "hassle free and where it will be known bc its designated there"):
+    the install keeps its own MinerU config inside the install folder, and every Ad Astra launcher points MinerU at
+    it with MINERU_TOOLS_CONFIG_JSON. A mineru.json in the user's home folder is then never read by Ad Astra, never
+    touched, and never stops an install."""
+    return envs / "_models" / "mineru" / "mineru.json"
+
+
+def mineru_launcher_lines(envs: Path) -> list[str]:
+    """The two lines every launcher carries: the install's own config, and CONCLAVE_MINERU_MODELS_DIR cleared for
+    that window only (the reader would otherwise prefer it over the config). No Windows setting changes."""
+    return [f'set "{MINERU_CONFIG_ENV}={mineru_own_config(envs)}"', f'set "{MINERU_MODELS_ENV}="']
+
+
+def _mineru_pipeline_of(cfg: Path) -> Path | None:
+    """models-dir.pipeline named by one MinerU config file, or None (missing, unreadable or no entry)."""
     if not cfg.is_file():
-        return str(cfg), None, cfg
+        return None
     try:
         pipeline = (json.loads(cfg.read_text(encoding="utf-8")).get("models-dir") or {}).get("pipeline")
     except (OSError, ValueError, AttributeError):
         pipeline = None
-    return str(cfg), Path(pipeline) if pipeline else None, cfg
+    return Path(pipeline) if isinstance(pipeline, str) and pipeline else None
 
 
 def _same_dir(a: Path, b: Path) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+def _home_mineru_note() -> str:
+    home = Path.home() / "mineru.json"
+    return f"; {home} exists and is left untouched (Ad Astra launchers do not read it)" if home.exists() else ""
+
+
 def _mineru_config(snapshot: Path, envs: Path, log: Path) -> tuple[str, str]:
     """The MinerU reader finds its models only through its config, so a placed snapshot is not enough (reviewer 3,
-    #86). A config naming another folder is never changed (HOLD). With no config, MinerU's own models_download
-    writes it, run with the Hugging Face cache offline so it can only resolve the pinned snapshot just placed;
-    the result is read back and must name that snapshot. Returns (PASS | HOLD | FAIL, reason)."""
-    src, pdir, cfg = _mineru_pipeline_dir()
-    if pdir is not None:
-        if _same_dir(pdir, snapshot):
-            return "PASS", f"the reader's models-dir.pipeline ({src}) names the pinned snapshot"
-        return "HOLD", (f"the reader's models-dir.pipeline ({src}) names {pdir}, not the pinned snapshot {snapshot}; "
-                        "left untouched (point it at the pinned snapshot, or move that config aside, to use the pin)")
-    if cfg.is_file():
-        return "HOLD", f"{cfg} exists without a models-dir.pipeline entry; left untouched"
+    #86). Decision 102 A: the config is the install's own file (mineru_own_config), never the home folder's. If that
+    file already names the pinned snapshot it is kept. If it names something else it is renamed aside (.kept-<stamp>,
+    never deleted or written over, SEC-8). Then MinerU's own models_download writes it, given the absolute path in
+    MINERU_TOOLS_CONFIG_JSON and run with the Hugging Face cache offline, so it can only resolve the pinned snapshot
+    just placed; the file is read back and must name that snapshot. Returns (PASS | FAIL, reason)."""
+    cfg = mineru_own_config(envs)
+    note = _home_mineru_note()
+    pdir = _mineru_pipeline_of(cfg)
+    if pdir is not None and _same_dir(pdir, snapshot):
+        return "PASS", f"the install's own MinerU config {cfg} names the pinned snapshot{note}"
+    aside = ""
+    if cfg.exists():
+        kept = cfg.with_name(f"{cfg.name}.kept-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+        try:
+            cfg.rename(kept)
+        except OSError as exc:
+            return "FAIL", f"the install's own MinerU config {cfg} names {pdir}, not the pinned snapshot, and could not be set aside ({exc})"
+        aside = f"; the earlier {cfg.name} (naming {pdir}) was kept as {kept.name}"
+    try:
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return "FAIL", f"could not make {cfg.parent} ({exc}); the MinerU reader would not find its models"
     cli = env_python(envs / "_mineru_cli")
-    e = dict(os.environ, MINERU_MODEL_SOURCE="huggingface", HF_HUB_OFFLINE="1")
+    e = dict(os.environ, MINERU_MODEL_SOURCE="huggingface", HF_HUB_OFFLINE="1", **{MINERU_CONFIG_ENV: str(cfg)})
+    e.pop(MINERU_MODELS_ENV, None)
     rc = run([cli, "-m", "mineru.cli.models_download", "-s", "huggingface", "-m", "pipeline"], log, env=e)
-    src, pdir, cfg = _mineru_pipeline_dir()
+    pdir = _mineru_pipeline_of(cfg)
     if rc == 0 and pdir is not None and _same_dir(pdir, snapshot):
-        return "PASS", f"MinerU wrote {cfg} (offline) and its models-dir.pipeline names the pinned snapshot"
-    return "FAIL", (f"the reader's config {cfg} was not written with the pinned snapshot "
-                    f"(models_download exit {rc}; models-dir.pipeline = {pdir}); the MinerU reader would not find it (see {log})")
+        return "PASS", f"MinerU wrote the install's own config {cfg} (offline) and it names the pinned snapshot{aside}{note}"
+    return "FAIL", (f"the install's own MinerU config {cfg} was not written with the pinned snapshot "
+                    f"(models_download exit {rc}; models-dir.pipeline = {pdir}); the MinerU reader would not find it (see {log}){aside}")
 
 
 PLACEABLE = ("huggingface", "github_release", "datalab_cdn", "modelscope")  # modelscope: Decision 167 (RapidOcr/), every file sha256-pinned from its published listing
@@ -1875,14 +1902,14 @@ def make_locutus_key(key: Path) -> bool:
     return True
 
 
-def _write_launcher(path: Path, key: Path, exe: Path) -> str | None:
+def _write_launcher(path: Path, key: Path, exe: Path, envs: Path) -> str | None:
     """A double-click launcher that starts one review surface with capture switched on (the variable is set for
     that window only; no Windows setting changes). A file there that this installer did not write is never
     replaced. Returns why it was not written, or None."""
     if path.exists() and LAUNCHER_MARK not in path.read_text(encoding="utf-8", errors="replace"):
         return f"{path.name} already exists and was not written by this installer; left untouched"
-    path.write_text(f'@echo off\r\n{LAUNCHER_MARK}\r\nset "{LOCUTUS_KEY_ENV}={key}"\r\nstart "" "{exe}"\r\n',
-                    encoding="utf-8", newline="")
+    lines = ["@echo off", LAUNCHER_MARK, f'set "{LOCUTUS_KEY_ENV}={key}"', *mineru_launcher_lines(envs), f'start "" "{exe}"']
+    path.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8", newline="")
     return None
 
 
@@ -1937,7 +1964,7 @@ def locutus_capture(rep: Report, envs: Path, install_root: Path, dry: bool) -> N
             rep.row("FAIL", f"{label} {part}", f"{part} did not read capture ON with the key ({why}); {fname} not written; {off} there")
             continue
         try:
-            skip = _write_launcher(install_root / fname, key, exe)
+            skip = _write_launcher(install_root / fname, key, exe, envs)
         except OSError as exc:
             skip = f"could not write {fname} ({type(exc).__name__})"
         if skip:
