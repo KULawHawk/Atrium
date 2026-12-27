@@ -8,6 +8,8 @@
 #   ... Install AdAstra.cmd -Bundle D:\AdAstra-RC-1       (the code from an offline bundle instead of GitHub)
 #   ... Install AdAstra.cmd -Src C:\dev                   (use clones already there: checked, never changed)
 #   ... Install AdAstra.cmd -NoDesktop                    (Start menu shortcuts only)
+#   ... Install AdAstra.cmd -Src C:\AdAstra\src -Only A,B (re-run only parts A and B into the same install, then
+#                                  phase 4; every other environment is reused, a rebuilt one is set aside, not deleted)
 #
 # It runs, in order, stopping at the first phase that FAILs (a HOLD carries on and is reported at the end):
 #   phase 1  Install-Prereqs.ps1   the Windows programs (Python 3.13, Git, GitHub CLI, Tesseract, Poppler, ...)
@@ -28,6 +30,7 @@ param(
     [string]$ReadersOn = '',
     [switch]$Customized,
     [switch]$NoDesktop,
+    [string]$Only = '',
     [switch]$DryRun
 )
 
@@ -134,11 +137,13 @@ if ($missing) {
     Write-Host ("TODO  phase 3 dry run not run: the code is not in {0} yet (a dry run downloads nothing)" -f $Src)
 } else {
     $a3 = @('-3.13', '-I', (Join-Path $here 'install_parts.py'), '--src', $Src, '--envs', $envs)
+    if ($Only) { $a3 += @('--only', $Only) }
     if ($DryRun) { $a3 += '--dry-run' }
     & py @a3
     $rc = $LASTEXITCODE
     if ($rc -eq 2) { $holds += 'phase 3 (parts)' }
     elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 3 exit {0} (see the FAIL rows above); phase 4 not started" -f $rc) 1 }
+    if ($Only -and -not $DryRun) { $holds += ("phase 3 (partial re-run of {0}; other parts not re-checked)" -f $Only); Write-Host "NOTE  a partial run never ends PASS: every other part keeps its result from the earlier full run (read that run's NESTEGG-PARTS RE-RUN line); a clean PASS needs a full run" }
 }
 
 $fin = Join-Path $here 'install_finish.py'
@@ -178,6 +183,6 @@ elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 4 exit {0} (see the FA
 
 if ($DryRun) { Done 'NESTEGG-INSTALL: DRY RUN - nothing installed (see the TODO rows above)' 0 }
 if ($holds) {
-    Done ("NESTEGG-INSTALL: HOLD - installed, but {0} ended HOLD: a draft release, or parts that wait on a measurement or a decision (see the HOLD rows above)" -f ($holds -join ', ')) 2
+    Done ("NESTEGG-INSTALL: HOLD - installed, but {0} ended HOLD: a draft release, parts that wait on a measurement or a decision, or a partial -Only run (see the HOLD rows above)" -f ($holds -join ', ')) 2
 }
 Done 'NESTEGG-INSTALL: PASS' 0
