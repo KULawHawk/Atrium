@@ -133,6 +133,12 @@ def inst(tmp_path: Path, monkeypatch):
     (lay.envs / "reader_envs.json").write_text(json.dumps({"provisional": False, "readers": [
         {"part": "OcrTesseract", "status": "PASS", "lens_ids": ["OcrTesseract"]},
         {"part": "MinerU", "status": "FAIL", "lens_ids": ["MinerU"]}]}), encoding="utf-8")
+    own = m.ip.mineru_own_config(lay.envs)  # what phase 3 writes for the MinerU part (Decision 102 A)
+    own.parent.mkdir(parents=True, exist_ok=True)
+    repo, rev = m.ip.mineru_pinned_snapshot_name()
+    snap = tmp_path / "hub" / repo / "snapshots" / rev
+    snap.mkdir(parents=True)
+    own.write_text(json.dumps({"models-dir": {"pipeline": str(snap)}}), encoding="utf-8")
     shell = FakeShell(tmp_path)
     monkeypatch.setattr(m, "SHELL", shell)
     return m, lay, settings, shell, tmp_path
@@ -162,6 +168,8 @@ def test_finish_end_to_end(inst, capsys) -> None:
     body = wbl.read_bytes().decode("ascii")
     assert m.BIN_MARK in body and "\r\n" in body and "CONCLAVE_TESSERACT_DIR=C:\\Program Files\\Tesseract-OCR" in body
     assert "CONCLAVE_POPPLER_BIN=" in body and "C:\\mupdf;%PATH%" in body and "conclave-workbench" in body
+    for line in m.ip.mineru_launcher_lines(lay.envs):  # Decision 102 A: MinerU reads the install's own config
+        assert line + "\r\n" in body, body
     # 3. shortcuts: Start menu x3, Desktop x2
     names = sorted(str(p.relative_to(tmp)) for p in shell.made)
     assert names == ["Desktop/Ad Astra Review Console.lnk", "Desktop/Ad Astra Workbench.lnk",
@@ -330,6 +338,49 @@ def test_doctor_after_finish_holds_only_for_the_draft_then_catches_a_missing_sho
     rc = m.main(["doctor", "--root", str(lay.root)])
     out = capsys.readouterr().out
     assert rc == 1 and "Ad Astra Doctor.lnk is missing" in out
+
+
+def test_doctor_mineru_config_launchers_and_home_file(inst, capsys) -> None:
+    """Decision 102 A: a launcher without the MinerU pointer is a FAIL; a missing or broken install config is a
+    FAIL; a home-folder mineru.json is only an INFO row and its bytes stay as they were."""
+    m, lay, settings, shell, tmp = inst
+    assert m.main(["finish", "--root", str(lay.root)]) == 0
+    home = m.Path.home() / "mineru.json"
+    home.parent.mkdir(parents=True, exist_ok=True)
+    home.write_text('{"models-dir": {"pipeline": "E:/AdAstra-IN11-cache"}}', encoding="utf-8")
+    capsys.readouterr()
+    rep = m.Report()
+    m.doctor_mineru_config(rep, lay)
+    out = capsys.readouterr().out
+    assert rep.fails == 0 and rep.passes == 1 and "2 launcher(s) point MinerU" in out and "left it untouched" in out, out
+    assert home.read_text(encoding="utf-8") == '{"models-dir": {"pipeline": "E:/AdAstra-IN11-cache"}}'
+    wbl = lay.bin / "Open Workbench.cmd"
+    want = m.ip.mineru_launcher_lines(lay.envs)[0]
+    body = wbl.read_bytes()
+    assert (want + "\r\n").encode("ascii") in body
+    wbl.write_bytes(body.replace((want + "\r\n").encode("ascii"), b""))
+    rep = m.Report()
+    m.doctor_mineru_config(rep, lay)
+    assert rep.fails == 1 and "does not point MinerU at" in capsys.readouterr().out
+    own = m.ip.mineru_own_config(lay.envs)
+    own.rename(own.with_name("set-aside.json"))  # test-made file, set aside
+    rep = m.Report()
+    m.doctor_mineru_config(rep, lay)
+    assert rep.fails == 2 and "is missing or names no models-dir.pipeline" in capsys.readouterr().out
+    elsewhere = tmp / "some_other_models"  # R3b N1: an existing folder that is not the pin is a FAIL
+    elsewhere.mkdir()
+    own.write_text(json.dumps({"models-dir": {"pipeline": str(elsewhere)}}), encoding="utf-8")
+    rep = m.Report()
+    m.doctor_mineru_config(rep, lay)
+    assert rep.fails == 2 and "not the pinned snapshot" in capsys.readouterr().out
+    repo, rev = m.ip.mineru_pinned_snapshot_name()
+    gone = tmp / "elsewhere_hub" / repo / "snapshots" / rev
+    own.with_name("set-aside-2.json").write_bytes(own.read_bytes())
+    own.rename(own.with_name("set-aside-3.json"))
+    own.write_text(json.dumps({"models-dir": {"pipeline": str(gone)}}), encoding="utf-8")
+    rep = m.Report()
+    m.doctor_mineru_config(rep, lay)
+    assert rep.fails == 2 and "which is not there" in capsys.readouterr().out
 
 
 def test_doctor_reports_an_invalid_reader_record_and_a_moved_repo(inst, capsys) -> None:

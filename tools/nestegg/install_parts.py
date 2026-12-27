@@ -1357,46 +1357,131 @@ MINERU_MODELS_ENV = "CONCLAVE_MINERU_MODELS_DIR"
 MINERU_CONFIG_ENV = "MINERU_TOOLS_CONFIG_JSON"
 
 
-def _mineru_pipeline_dir() -> tuple[str, Path | None, Path]:
-    """Where the MinerU reader looks, in its own order (bundle_inspector._read_mineru_models_pipeline_dir):
-    CONCLAVE_MINERU_MODELS_DIR, then MINERU_TOOLS_CONFIG_JSON, then ~/mineru.json. Returns (source, dir, config)."""
-    cfg = Path(os.environ.get(MINERU_CONFIG_ENV) or Path.home() / "mineru.json")
-    if os.environ.get(MINERU_MODELS_ENV):
-        return MINERU_MODELS_ENV, Path(os.environ[MINERU_MODELS_ENV]), cfg
+MINERU_TEMPLATE = "mineru.template-3.2.2.json"  # MinerU's own template at tag mineru-3.2.2-released, kept in the kit
+MINERU_TEMPLATE_SHA256 = "1ab17030ab61f15993fa582648056343462a1829eeec48c02be444135428c71e"
+DEAD_PROXY = "http://127.0.0.1:9"  # nothing listens there: any web request from MinerU's config step fails loudly
+
+
+def mineru_template() -> tuple[bytes | None, str]:
+    """The kit's pinned MinerU config template, or (None, why). Its bytes must carry the pinned sha256 and be ASCII
+    (MinerU opens its config with the system code page). With it seeded, MinerU's models_download never fetches
+    the floating @master template from the web (it fetches only when no config exists)."""
+    path = HERE / MINERU_TEMPLATE
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        return None, f"the kit's MinerU template {path} cannot be read ({exc})"
+    have = hashlib.sha256(data).hexdigest()
+    if have != MINERU_TEMPLATE_SHA256:
+        return None, f"the kit's MinerU template {path} has sha256 {have}, not the pinned {MINERU_TEMPLATE_SHA256}"
+    if not data.isascii():
+        return None, f"the kit's MinerU template {path} is not ASCII"
+    return data, ""
+
+
+def mineru_offline_env(envs: Path) -> dict:
+    """The environment MinerU's config step runs in: the install's own config, no models-dir override, the Hugging
+    Face cache offline, and every proxy pointed at a port where nothing listens, so a web request fails instead of
+    fetching. "offline" in its PASS row is therefore enforced, not assumed."""
+    e = dict(os.environ, MINERU_MODEL_SOURCE="huggingface", HF_HUB_OFFLINE="1", **{MINERU_CONFIG_ENV: str(mineru_own_config(envs))})
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        e[k] = DEAD_PROXY
+    for k in (MINERU_MODELS_ENV, "NO_PROXY", "no_proxy"):
+        e.pop(k, None)
+    return e
+
+
+def mineru_own_config(envs: Path) -> Path:
+    """Decision 102 A (Jake, 12:27 AM CT 12/27: "hassle free and where it will be known bc its designated there"):
+    the install keeps its own MinerU config inside the install folder, and every Ad Astra launcher points MinerU at
+    it with MINERU_TOOLS_CONFIG_JSON. A mineru.json in the user's home folder is then never read by Ad Astra, never
+    touched, and never stops an install."""
+    return Path(os.path.abspath(envs / "_models" / "mineru" / "mineru.json"))
+
+
+def mineru_launcher_lines(envs: Path) -> list[str]:
+    """The two lines every launcher carries: the install's own config, and CONCLAVE_MINERU_MODELS_DIR cleared for
+    that window only (the reader would otherwise prefer it over the config). No Windows setting changes."""
+    return [f'set "{MINERU_CONFIG_ENV}={mineru_own_config(envs)}"', f'set "{MINERU_MODELS_ENV}="']
+
+
+def mineru_pinned_snapshot_name() -> tuple[str, str] | None:
+    """(models--<org>--<repo>, revision) of the MinerU model the config must name, from models_pinned.json."""
+    try:
+        models = json.loads((HERE / "models_pinned.json").read_text(encoding="utf-8"))["readers"]["MinerU"]["models"]
+        m = next(v for v in models.values() if v.get("mineru_config"))
+        return "models--" + m["repo_id"].replace("/", "--"), m["revision"]
+    except (OSError, ValueError, KeyError, StopIteration, AttributeError):
+        return None
+
+
+def _mineru_pipeline_of(cfg: Path) -> Path | None:
+    """models-dir.pipeline named by one MinerU config file, or None (missing, unreadable or no entry)."""
     if not cfg.is_file():
-        return str(cfg), None, cfg
+        return None
     try:
         pipeline = (json.loads(cfg.read_text(encoding="utf-8")).get("models-dir") or {}).get("pipeline")
     except (OSError, ValueError, AttributeError):
         pipeline = None
-    return str(cfg), Path(pipeline) if pipeline else None, cfg
+    return Path(pipeline) if isinstance(pipeline, str) and pipeline else None
 
 
 def _same_dir(a: Path, b: Path) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+def _home_mineru_note() -> str:
+    home = Path.home() / "mineru.json"
+    return f"; {home} exists and is left untouched (Ad Astra launchers do not read it)" if home.exists() else ""
+
+
+def _aside_name(cfg: Path) -> Path:
+    """A .kept-<stamp>[-n] name that does not exist yet, so a set-aside never replaces an earlier one (POSIX rename
+    would)."""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    for n in range(1000):
+        kept = cfg.with_name(f"{cfg.name}.kept-{stamp}" + (f"-{n}" if n else ""))
+        if not os.path.lexists(kept):
+            return kept
+    raise OSError(f"no free set-aside name next to {cfg}")
+
+
 def _mineru_config(snapshot: Path, envs: Path, log: Path) -> tuple[str, str]:
     """The MinerU reader finds its models only through its config, so a placed snapshot is not enough (reviewer 3,
-    #86). A config naming another folder is never changed (HOLD). With no config, MinerU's own models_download
-    writes it, run with the Hugging Face cache offline so it can only resolve the pinned snapshot just placed;
-    the result is read back and must name that snapshot. Returns (PASS | HOLD | FAIL, reason)."""
-    src, pdir, cfg = _mineru_pipeline_dir()
-    if pdir is not None:
-        if _same_dir(pdir, snapshot):
-            return "PASS", f"the reader's models-dir.pipeline ({src}) names the pinned snapshot"
-        return "HOLD", (f"the reader's models-dir.pipeline ({src}) names {pdir}, not the pinned snapshot {snapshot}; "
-                        "left untouched (point it at the pinned snapshot, or move that config aside, to use the pin)")
-    if cfg.is_file():
-        return "HOLD", f"{cfg} exists without a models-dir.pipeline entry; left untouched"
+    #86). Decision 102 A: the config is the install's own file (mineru_own_config), never the home folder's. If that
+    file already names the pinned snapshot it is kept. Otherwise the kit's sha-pinned MinerU 3.2.2 template is checked
+    first (nothing is moved if it is wrong), the earlier file is renamed aside (.kept-<stamp>, never deleted or written
+    over, SEC-8), the template is written with an exclusive create, and MinerU's own models_download fills in
+    models-dir.pipeline, run fully offline (mineru_offline_env): it finds the config there, so it never fetches its
+    @master template, and the Hugging Face cache can only resolve the pinned snapshot just placed. The file is read
+    back and must name that snapshot. Returns (PASS | FAIL, reason)."""
+    cfg = mineru_own_config(envs)
+    note = _home_mineru_note()
+    pdir = _mineru_pipeline_of(cfg)
+    if pdir is not None and _same_dir(pdir, snapshot):
+        return "PASS", f"the install's own MinerU config {cfg} names the pinned snapshot (kept as it was){note}"
+    tpl, why = mineru_template()
+    if tpl is None:
+        return "FAIL", f"{why}; nothing was changed and the MinerU reader would not find its models"
+    aside = ""
+    try:
+        if os.path.lexists(cfg):
+            kept = _aside_name(cfg)
+            cfg.rename(kept)
+            aside = f"; the earlier {cfg.name} (naming {pdir}) was kept as {kept.name}"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        with open(cfg, "xb") as fh:  # exclusive create: never over a file; bytes, so no line-ending change
+            fh.write(tpl)
+    except OSError as exc:
+        return "FAIL", f"could not set up the install's own MinerU config {cfg} ({exc}){aside}; the MinerU reader would not find its models"
     cli = env_python(envs / "_mineru_cli")
-    e = dict(os.environ, MINERU_MODEL_SOURCE="huggingface", HF_HUB_OFFLINE="1")
-    rc = run([cli, "-m", "mineru.cli.models_download", "-s", "huggingface", "-m", "pipeline"], log, env=e)
-    src, pdir, cfg = _mineru_pipeline_dir()
+    rc = run([cli, "-m", "mineru.cli.models_download", "-s", "huggingface", "-m", "pipeline"], log, env=mineru_offline_env(envs))
+    pdir = _mineru_pipeline_of(cfg)
     if rc == 0 and pdir is not None and _same_dir(pdir, snapshot):
-        return "PASS", f"MinerU wrote {cfg} (offline) and its models-dir.pipeline names the pinned snapshot"
-    return "FAIL", (f"the reader's config {cfg} was not written with the pinned snapshot "
-                    f"(models_download exit {rc}; models-dir.pipeline = {pdir}); the MinerU reader would not find it (see {log})")
+        return "PASS", (f"MinerU wrote the install's own config {cfg} offline (from the kit's pinned 3.2.2 template, no web "
+                        f"access) and it names the pinned snapshot{aside}{note}")
+    return "FAIL", (f"the install's own MinerU config {cfg} was not written with the pinned snapshot "
+                    f"(models_download exit {rc}; models-dir.pipeline = {pdir}); the MinerU reader would not find it (see {log}){aside}")
 
 
 PLACEABLE = ("huggingface", "github_release", "datalab_cdn", "modelscope")  # modelscope: Decision 167 (RapidOcr/), every file sha256-pinned from its published listing
@@ -1630,7 +1715,8 @@ def models(rep: Report, part: dict, src: Path, repo: Path, envs: Path, py: Path,
                     if rc == 0 else f"Docling model download failed (see {log})")
         elif step == "mineru_download":
             cli = env_python(envs / "_mineru_cli")
-            e = dict(os.environ, MINERU_MODEL_SOURCE="huggingface")
+            e = dict(os.environ, MINERU_MODEL_SOURCE="huggingface", **{MINERU_CONFIG_ENV: str(mineru_own_config(envs))})
+            e.pop(MINERU_MODELS_ENV, None)  # Decision 102 A: never the home folder's mineru.json, even on this old path
             rc = run([cli, "-m", "mineru.cli.models_download", "-s", "huggingface", "-m", "pipeline"], log, env=e)
             rep.row("FAIL", label, "PDF-Extract-Kit fetched, but with no pinned revision or hash; not trusted until pinned"
                     if rc == 0 else f"PDF-Extract-Kit download failed (see {log})")
@@ -1919,14 +2005,14 @@ def make_locutus_key(key: Path) -> bool:
     return True
 
 
-def _write_launcher(path: Path, key: Path, exe: Path) -> str | None:
+def _write_launcher(path: Path, key: Path, exe: Path, envs: Path) -> str | None:
     """A double-click launcher that starts one review surface with capture switched on (the variable is set for
     that window only; no Windows setting changes). A file there that this installer did not write is never
     replaced. Returns why it was not written, or None."""
     if path.exists() and LAUNCHER_MARK not in path.read_text(encoding="utf-8", errors="replace"):
         return f"{path.name} already exists and was not written by this installer; left untouched"
-    path.write_text(f'@echo off\r\n{LAUNCHER_MARK}\r\nset "{LOCUTUS_KEY_ENV}={key}"\r\nstart "" "{exe}"\r\n',
-                    encoding="utf-8", newline="")
+    lines = ["@echo off", LAUNCHER_MARK, f'set "{LOCUTUS_KEY_ENV}={key}"', *mineru_launcher_lines(envs), f'start "" "{exe}"']
+    path.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8", newline="")
     return None
 
 
@@ -1981,7 +2067,7 @@ def locutus_capture(rep: Report, envs: Path, install_root: Path, dry: bool) -> N
             rep.row("FAIL", f"{label} {part}", f"{part} did not read capture ON with the key ({why}); {fname} not written; {off} there")
             continue
         try:
-            skip = _write_launcher(install_root / fname, key, exe)
+            skip = _write_launcher(install_root / fname, key, exe, envs)
         except OSError as exc:
             skip = f"could not write {fname} ({type(exc).__name__})"
         if skip:
