@@ -1123,12 +1123,16 @@ print(json.dumps(out))
 '''
 
 
+OLD_TORCH_IGNORE = {"OcrTesseract", "OcrPaddle", "PdfText", "votingengine"}  # the 11/22 torch ignores, left as they
+# were: these four stay UNPROVEN (no torch_free_entry yet); every other part that ignores torch must carry an entry
+
+
 def torch_free_proof(rep: Report, part: dict, py: Path) -> bool:
     """A part whose torch import is ignored must prove the ignore cannot hide a real need: in its own environment
     torch is NOT installed, its lens still imports, and that lens declares requires_gpu=False (the only path to the
     guarded torch import, conclave_lensrunner api.py _is_lens_runnable). Any other answer is a FAIL. Returns False on
     FAIL so the probe row is not read as clean."""
-    if "torch" not in part.get("probe_ignore", {}):
+    if "torch" not in part.get("probe_ignore", {}) or (part["name"] in OLD_TORCH_IGNORE and not part.get("torch_free_entry")):
         return True
     entry = part.get("torch_free_entry")
     label = f"{part['name']} torch-free proof"

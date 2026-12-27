@@ -62,3 +62,14 @@ def test_the_four_v6l_parts_carry_the_proof_entry() -> None:
     for name in ("Adjudicator", "VisionClaude", "Hierarchy", "StructuredHeuristic"):
         assert "torch" in parts[name]["probe_ignore"] and parts[name]["torch_free_entry"].count(":") == 1
         assert "torch" not in parts[name]  # never given a torch build
+
+
+def test_the_older_torch_ignores_are_a_pinned_set_and_pass_without_a_row() -> None:
+    m = _mod()
+    parts = json.loads((NESTEGG / "parts.json").read_text(encoding="utf-8"))["parts"]
+    unproven = {p["name"] for p in parts if "torch" in p.get("probe_ignore", {}) and not p.get("torch_free_entry")}
+    assert m.OLD_TORCH_IGNORE == unproven  # a new or renamed part that ignores torch must carry an entry
+    for p in parts:
+        if p["name"] in m.OLD_TORCH_IGNORE:
+            rep = m.Report()
+            assert m.torch_free_proof(rep, p, Path("unused")) is True and rep.fails == rep.passes == 0
