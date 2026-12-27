@@ -46,6 +46,20 @@ AIMS = (
     "conclave-voting",
     "install-health",
 )
+#: Plain-words name and one-line meaning of each aim, for screens (Jake 12/27: raw ids are not readable). Display
+#: text only: the aim ids above stay the folder names and the keys everywhere; nothing here changes a rule, a
+#: default or a write. The meanings are worded from the aim names and are for Jake to correct.
+AIM_LABELS = {
+    "readers-print": ("Printed-text readers", "Examples for the readers of printed pages."),
+    "handwriting": ("Handwriting readers", "Examples for the handwriting readers."),
+    "formulas-tables": ("Formulas and tables", "Examples for reading formulas and tables."),
+    "obsidian": ("Obsidian", "Examples for Obsidian, the patient-results side."),
+    "obsidian-wording": ("Obsidian wording", "Wording examples for Obsidian."),
+    "sequoia": ("Sequoia", "Examples for Sequoia, the scoring engine."),
+    "locutus": ("Locutus", "Examples for Locutus."),
+    "conclave-voting": ("Conclave voting", "Examples for the Lens voting."),
+    "install-health": ("Install health", "Examples for the install health checks."),
+}
 SUBFOLDERS = ("inbox", "approved", "held-aside", "feedback")
 CLASSES = ("S", "M", "P")
 HOLD_REASONS = (

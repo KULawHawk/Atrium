@@ -526,3 +526,11 @@ def test_days_left_never_exceeds_thirty(root, tmp_path):
     t = removal_time(root, sha)
     assert f.add_back_days_left(sha, t - timedelta(seconds=1)) == 0  # removal one second "in the future"
     assert all(0 <= f.add_back_days_left(sha, t + timedelta(hours=h)) <= 30 for h in range(0, 800, 7))
+
+
+def test_every_aim_has_a_plain_label_and_meaning_and_nothing_else_does():
+    from atrium_learning import AIM_LABELS, AIMS
+
+    assert set(AIM_LABELS) == set(AIMS)  # a new aim without a label fails here, so a screen never shows a raw id
+    for label, meaning in AIM_LABELS.values():
+        assert label.strip() and meaning.strip() and meaning.endswith(".")
