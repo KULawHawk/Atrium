@@ -137,6 +137,9 @@ def test_mutool_comes_from_the_saved_copy_first_at_the_pinned_sha256() -> None:
     # the chosen mutool goes first on PATH for this window only (phase 2 inherits it); never a permanent change
     assert "$env:Path = \"$($script:found['mutool_dir']);$env:Path\"" in code
     assert code.index("$env:Path = \"$($script:found['mutool_dir'])") > code.rindex("Ensure-Mutool")
+    # IN-18 stand-in: Tesseract and Poppler go on this window's PATH too, before the later phases start
+    both = "foreach ($k in 'tesseract_dir', 'poppler_bin') { if ($script:found[$k]) { $env:Path = \"$($script:found[$k]);$env:Path\" } }"
+    assert both in code and code.index(both) > code.rindex("Ensure-Mutool")
 
 
 def test_programs_list_pins_every_installer_the_prereqs_script_uses() -> None:

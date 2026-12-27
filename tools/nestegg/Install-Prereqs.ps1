@@ -463,6 +463,8 @@ if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
 # The mutool this script chose comes first on PATH for THIS window and the install steps it starts (never a permanent
 # PATH change), so a different mutool elsewhere on PATH cannot shadow it. Later runs read mutool_dir in prereqs.json.
 if ($script:found['mutool_dir']) { $env:Path = "$($script:found['mutool_dir']);$env:Path" }
+# Tesseract (UB Mannheim's installer never adds itself to PATH) and Poppler, the same way: this window only.
+foreach ($k in 'tesseract_dir', 'poppler_bin') { if ($script:found[$k]) { $env:Path = "$($script:found[$k]);$env:Path" } }
 
 if (-not $DryRun) {
     $out = Join-Path $InstallRoot '.adastra\prereqs.json'

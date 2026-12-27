@@ -1399,10 +1399,35 @@ def mineru_own_config(envs: Path) -> Path:
     return Path(os.path.abspath(envs / "_models" / "mineru" / "mineru.json"))
 
 
+def mineru_cli_bin(envs: Path) -> Path:
+    """The folder holding the MinerU program (the side environment envs\\_mineru_cli). The MinerU reader starts
+    ``mineru`` by name, so this folder must be on PATH wherever that reader runs."""
+    return Path(os.path.abspath(env_bin(envs / "_mineru_cli", "mineru").parent))
+
+
 def mineru_launcher_lines(envs: Path) -> list[str]:
-    """The two lines every launcher carries: the install's own config, and CONCLAVE_MINERU_MODELS_DIR cleared for
-    that window only (the reader would otherwise prefer it over the config). No Windows setting changes."""
-    return [f'set "{MINERU_CONFIG_ENV}={mineru_own_config(envs)}"', f'set "{MINERU_MODELS_ENV}="']
+    """The three lines every launcher carries: the install's own config, CONCLAVE_MINERU_MODELS_DIR cleared for
+    that window only (the reader would otherwise prefer it over the config), and the MinerU program's folder put on
+    PATH for that window. No Windows setting changes."""
+    return [f'set "{MINERU_CONFIG_ENV}={mineru_own_config(envs)}"', f'set "{MINERU_MODELS_ENV}="',
+            f'set "PATH={mineru_cli_bin(envs)};%PATH%"']
+
+
+def add_prereq_paths(root: Path) -> list[str]:
+    """Put the tool folders phase 1 recorded (<root>\\.adastra\\prereqs.json) first on PATH for this process and the
+    children it starts, so a parts-only or -Only run in a fresh window finds them too (UB Mannheim's Tesseract installer
+    never adds itself to PATH). Process only: no permanent PATH or Windows change. Returns the folders added; a missing
+    or unreadable record adds none, and each part's own "needs <program>" row then says what is not there."""
+    try:
+        found = json.loads((root / ".adastra" / "prereqs.json").read_text(encoding="utf-8-sig"))["found"]
+        dirs = [found[k] for k in ("tesseract_dir", "poppler_bin", "mutool_dir") if found.get(k)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+    dirs = [d for d in dirs if isinstance(d, str) and os.path.isdir(d)]
+    if dirs:
+        rest = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and p not in dirs]
+        os.environ["PATH"] = os.pathsep.join(dirs + rest)
+    return dirs
 
 
 def mineru_pinned_snapshot_name() -> tuple[str, str] | None:
@@ -1820,11 +1845,14 @@ def host_selftest(rep: Report, entries: list[dict], envs: Path, run_env: str = "
             e["host_selftest"] = f"NOT_RUN: {why}"
         rep.row("INFO", "reader host self-test", f"not run: {why}; LensRunner still hand-shakes every reader live at each run")
         return
+    run_vars = local_env()
+    # the launchers put the MinerU program on PATH (mineru_launcher_lines); the pre-run check must see what a run sees
+    run_vars["PATH"] = os.pathsep.join(p for p in (str(mineru_cli_bin(envs)), run_vars.get("PATH", "")) if p)
     for e in entries:
         if e["status"] == "FAIL" or not e.get("lens_ids"):
             continue
         cmd = [e["python"], "-I", str(host), "--self-test"] + [x for i in e["lens_ids"] for x in ("--lens-id", i)]
-        r = subprocess.run(cmd, env=local_env(), capture_output=True, text=True)
+        r = subprocess.run(cmd, env=run_vars, capture_output=True, text=True)
         try:
             ans = json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -2195,6 +2223,9 @@ def main(argv: list[str] | None = None) -> int:
     sums = load_sums(WIN)
     CFG_LOCK.update(cfg)
     INSTALL_ROOT["root"] = a.root or a.envs.parent
+    tools = add_prereq_paths(INSTALL_ROOT["root"])
+    if tools:
+        print(f"tool folders phase 1 recorded, put on PATH (this process only): {os.pathsep.join(tools)}")
     sc = scratch_env(INSTALL_ROOT["root"], make=not a.dry_run)
     if sc:
         print(f"scratch folders (this process only): pip cache {sc.get('PIP_CACHE_DIR', 'as set')}, temp {sc.get('TEMP', 'as set')}")
