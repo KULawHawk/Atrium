@@ -1543,6 +1543,7 @@ def _pinned_setup(tmp_path: Path, monkeypatch, models: dict) -> tuple:
     envs.mkdir(parents=True)
     spoke = tmp_path / "spoke"
     (spoke / "scripts").mkdir(parents=True)
+    shutil.copy(NESTEGG / m.MINERU_TEMPLATE, here / m.MINERU_TEMPLATE)  # the kit ships it beside install_parts.py
     return m, envs, spoke, envs / "rdr.txt"
 
 
@@ -1659,14 +1660,33 @@ def _fake_mineru_cli(envs: Path, body: str) -> None:
 
 
 def _mineru_writer(snap_or_dir: Path, rc: int = 0) -> str:
-    """models_download stand-in: it must be handed the install's own config and no models-dir override, run offline,
-    then writes that config naming `snap_or_dir` and exits `rc`."""
-    return ("import json, os, sys\n"
-            "assert os.environ['HF_HUB_OFFLINE'] == '1'  # it can only resolve what is already in the cache\n"
-            "assert 'CONCLAVE_MINERU_MODELS_DIR' not in os.environ\n"
-            "assert os.environ['MINERU_TOOLS_CONFIG_JSON'].endswith(os.path.join('_models', 'mineru', 'mineru.json'))\n"
-            f"open(os.environ['MINERU_TOOLS_CONFIG_JSON'], 'w').write(json.dumps({{'models-dir': {{'pipeline': {str(snap_or_dir)!r}}}}}))\n"
+    """models_download stand-in that behaves like MinerU 3.2.2's (models_download.py: it fetches the @master template
+    from the web only when no config exists, otherwise it loads the config and sets models-dir.pipeline). Here any
+    web fetch is the failure: it must find the kit's pinned template already written, and a web request must be
+    refused by the dead proxy (so the step is offline by construction, not by luck)."""
+    tpl_sha = "1ab17030ab61f15993fa582648056343462a1829eeec48c02be444135428c71e"
+    return ("import hashlib, json, os, sys, urllib.request\n"
+            "cfg = os.environ['MINERU_TOOLS_CONFIG_JSON']\n"
+            "assert os.path.isabs(cfg) and cfg.endswith(os.path.join('_models', 'mineru', 'mineru.json'))\n"
+            "assert os.environ['HF_HUB_OFFLINE'] == '1' and 'CONCLAVE_MINERU_MODELS_DIR' not in os.environ\n"
+            "try:\n"
+            "    urllib.request.urlopen('http://example.com/mineru.template.json', timeout=5)\n"
+            "    sys.exit('NETWORK FETCH SUCCEEDED: the config step is not offline')\n"
+            "except OSError:\n"
+            "    pass\n"
+            "if not os.path.exists(cfg):\n"
+            "    sys.exit('NO CONFIG: MinerU would fetch its @master template from the web here')\n"
+            f"assert hashlib.sha256(open(cfg, 'rb').read()).hexdigest() == {tpl_sha!r}, 'not the kit template'\n"
+            "d = json.load(open(cfg))\n"
+            f"d['models-dir']['pipeline'] = {str(snap_or_dir)!r}\n"
+            "open(cfg, 'w').write(json.dumps(d))\n"
             f"sys.exit({rc})\n")
+
+
+def _with_pipeline(m, snap: Path) -> dict:
+    d = json.loads((NESTEGG / m.MINERU_TEMPLATE).read_text(encoding="ascii"))
+    d["models-dir"]["pipeline"] = str(snap)
+    return d
 
 
 def test_mineru_is_not_pass_until_its_reader_config_names_the_pinned_snapshot(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -1696,7 +1716,7 @@ def test_mineru_is_not_pass_until_its_reader_config_names_the_pinned_snapshot(tm
     out = capsys.readouterr().out
     assert rep.passes == 1 and rep.holds == 0 and "names the pinned snapshot" in out and str(own) in out, out
     assert "left untouched" in out and json.loads((home / "mineru.json").read_text(encoding="utf-8")) == old_home
-    assert json.loads(own.read_text(encoding="utf-8")) == {"models-dir": {"pipeline": str(snap)}}
+    assert json.loads(own.read_text(encoding="utf-8")) == _with_pipeline(m, snap)
     import shutil
     shutil.rmtree(envs / "_mineru_cli")  # a config that already names the pin is kept: no second run is needed
     before = own.read_bytes()
@@ -1706,12 +1726,62 @@ def test_mineru_is_not_pass_until_its_reader_config_names_the_pinned_snapshot(tm
     other = {"models-dir": {"pipeline": str(tmp_path / "older")}, "keep": 2}
     own.write_text(json.dumps(other), encoding="utf-8")  # the install's own file naming another folder: set aside, never lost
     _fake_mineru_cli(envs, _mineru_writer(snap))
+    before = set(own.parent.glob("mineru.json.kept-*"))  # the first, failed run's template was set aside earlier
     rep = m.Report()
     m.pinned_models(rep, {"name": "Rdr"}, spoke, envs, Path(sys.executable), log)
     out = capsys.readouterr().out
-    kept = list(own.parent.glob("mineru.json.kept-*"))
+    kept = sorted(set(own.parent.glob("mineru.json.kept-*")) - before)
     assert rep.passes == 1 and len(kept) == 1 and json.loads(kept[0].read_text(encoding="utf-8")) == other, out
-    assert "was kept as" in out and json.loads(own.read_text(encoding="utf-8")) == {"models-dir": {"pipeline": str(snap)}}
+    assert "was kept as" in out and json.loads(own.read_text(encoding="utf-8")) == _with_pipeline(m, snap)
+    assert "offline (from the kit's pinned 3.2.2 template" in out
+
+
+def test_mineru_template_must_match_its_pin_before_anything_moves(tmp_path: Path, monkeypatch, capsys) -> None:
+    """R3b B1: the template MinerU would otherwise fetch from @master ships in the kit, sha-pinned and ASCII. A changed
+    template is a FAIL and the earlier config stays exactly where it was; the pinned bytes are MinerU 3.2.2's own."""
+    cache = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    m, envs, spoke, log = _pinned_setup(tmp_path, monkeypatch, {"p": _mineru_model(tmp_path)})
+    import hashlib
+    real = (NESTEGG / m.MINERU_TEMPLATE).read_bytes()
+    assert hashlib.sha256(real).hexdigest() == m.MINERU_TEMPLATE_SHA256 and real.isascii()
+    assert json.loads(real)["config_version"] >= "1.3.1"  # MinerU re-fetches below this (string compare)
+    own = m.mineru_own_config(envs)
+    own.parent.mkdir(parents=True)
+    own.write_text('{"models-dir": {"pipeline": "/old"}}', encoding="utf-8")
+    (m.HERE / m.MINERU_TEMPLATE).write_bytes(real.replace(b"1.3.1", b"1.3.9"))
+    _fake_mineru_cli(envs, _mineru_writer(cache / "x"))
+    rep = m.Report()
+    m.pinned_models(rep, {"name": "Rdr"}, spoke, envs, Path(sys.executable), log)
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and rep.passes == 0 and "not the pinned" in out and "nothing was changed" in out, out
+    assert own.read_text(encoding="utf-8") == '{"models-dir": {"pipeline": "/old"}}' and not list(own.parent.glob("*.kept-*"))
+
+
+def test_mineru_offline_env_refuses_the_web_and_aside_names_never_collide(tmp_path: Path, monkeypatch) -> None:
+    """R3b B1 + N3: every proxy points at a dead port and NO_PROXY is gone; a set-aside name is always new."""
+    m = _mod()
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("CONCLAVE_MINERU_MODELS_DIR", "/x")
+    e = m.mineru_offline_env(tmp_path / "envs")
+    assert all(e[k] == m.DEAD_PROXY for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"))
+    assert "NO_PROXY" not in e and "CONCLAVE_MINERU_MODELS_DIR" not in e and e["HF_HUB_OFFLINE"] == "1"
+    assert e["MINERU_TOOLS_CONFIG_JSON"] == str(m.mineru_own_config(tmp_path / "envs"))
+    cfg = tmp_path / "mineru.json"
+    first = m._aside_name(cfg)
+    first.write_text("a", encoding="utf-8")
+    second = m._aside_name(cfg)
+    assert second != first and not second.exists() and second.name.startswith("mineru.json.kept-")
+
+
+def test_capture_launcher_text_carries_the_mineru_lines(tmp_path: Path) -> None:
+    """R3b N2: phase 3's capture launcher sets the MinerU pointer too (the doctor checks it at run time)."""
+    m = _mod()
+    envs = tmp_path / "envs"
+    dest = tmp_path / "Open Workbench.cmd"
+    assert m._write_launcher(dest, tmp_path / "key", tmp_path / "exe", envs) is None
+    lines = dest.read_bytes().decode("utf-8").split("\r\n")
+    assert all(line in lines for line in m.mineru_launcher_lines(envs)), lines
 
 
 def test_mineru_launcher_lines_point_at_the_install_config(tmp_path: Path) -> None:
@@ -1791,6 +1861,8 @@ def test_mineru_read_back_and_a_config_without_a_pipeline(tmp_path: Path, monkey
     assert rep.fails == 1 and rep.passes == 0 and "exit 1" in capsys.readouterr().out
     for k in own.parent.glob("mineru.json.kept-*"):
         k.unlink()  # test scratch only
+    for f in list(own.parent.glob("mineru.json")):
+        f.rename(own.parent / "scratch-set-aside.json")  # test scratch: the run above left its own file
     own.write_text(json.dumps({"other": 1}), encoding="utf-8")
     shutil.rmtree(envs / "_mineru_cli")
     _fake_mineru_cli(envs, _mineru_writer(snap))

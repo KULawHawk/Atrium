@@ -670,12 +670,19 @@ def doctor_mineru_config(rep: Report, lay: Layout) -> None:
         return
     cfg = ip.mineru_own_config(lay.envs)
     pdir = ip._mineru_pipeline_of(cfg)
+    pin = ip.mineru_pinned_snapshot_name()
     if pdir is None:
         rep.row("FAIL", label, f"{cfg} is missing or names no models-dir.pipeline (run the installer again)")
+    elif pin is None:
+        rep.row("FAIL", label, "models_pinned.json names no MinerU model with mineru_config; the config cannot be checked")
+    elif pdir.name != pin[1] or pdir.parent.name != "snapshots" or pdir.parent.parent.name != pin[0]:
+        rep.row("FAIL", label, f"{cfg} names {pdir}, not the pinned snapshot {pin[0]}/snapshots/{pin[1]} (run the installer again)")
     elif not pdir.is_dir():
         rep.row("FAIL", label, f"{cfg} names {pdir}, which is not there (run the installer again)")
     elif not bad:
-        rep.row("PASS", label, f"{cfg} names {pdir}; {seen} launcher(s) point MinerU at it")
+        if seen == 0:
+            rep.row("INFO", label, "no launcher written by this installer was found to check (phase 4 writes them)")
+        rep.row("PASS", label, f"{cfg} names the pinned snapshot {pdir}; {seen} launcher(s) point MinerU at it")
 
 
 def doctor_home_copy(rep: Report, lay: Layout) -> None:

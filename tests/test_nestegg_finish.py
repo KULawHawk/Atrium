@@ -135,8 +135,10 @@ def inst(tmp_path: Path, monkeypatch):
         {"part": "MinerU", "status": "FAIL", "lens_ids": ["MinerU"]}]}), encoding="utf-8")
     own = m.ip.mineru_own_config(lay.envs)  # what phase 3 writes for the MinerU part (Decision 102 A)
     own.parent.mkdir(parents=True, exist_ok=True)
-    (tmp_path / "pek_snapshot").mkdir()
-    own.write_text(json.dumps({"models-dir": {"pipeline": str(tmp_path / "pek_snapshot")}}), encoding="utf-8")
+    repo, rev = m.ip.mineru_pinned_snapshot_name()
+    snap = tmp_path / "hub" / repo / "snapshots" / rev
+    snap.mkdir(parents=True)
+    own.write_text(json.dumps({"models-dir": {"pipeline": str(snap)}}), encoding="utf-8")
     shell = FakeShell(tmp_path)
     monkeypatch.setattr(m, "SHELL", shell)
     return m, lay, settings, shell, tmp_path
@@ -365,7 +367,17 @@ def test_doctor_mineru_config_launchers_and_home_file(inst, capsys) -> None:
     rep = m.Report()
     m.doctor_mineru_config(rep, lay)
     assert rep.fails == 2 and "is missing or names no models-dir.pipeline" in capsys.readouterr().out
-    own.write_text(json.dumps({"models-dir": {"pipeline": str(tmp / "gone")}}), encoding="utf-8")
+    elsewhere = tmp / "some_other_models"  # R3b N1: an existing folder that is not the pin is a FAIL
+    elsewhere.mkdir()
+    own.write_text(json.dumps({"models-dir": {"pipeline": str(elsewhere)}}), encoding="utf-8")
+    rep = m.Report()
+    m.doctor_mineru_config(rep, lay)
+    assert rep.fails == 2 and "not the pinned snapshot" in capsys.readouterr().out
+    repo, rev = m.ip.mineru_pinned_snapshot_name()
+    gone = tmp / "elsewhere_hub" / repo / "snapshots" / rev
+    own.with_name("set-aside-2.json").write_bytes(own.read_bytes())
+    own.rename(own.with_name("set-aside-3.json"))
+    own.write_text(json.dumps({"models-dir": {"pipeline": str(gone)}}), encoding="utf-8")
     rep = m.Report()
     m.doctor_mineru_config(rep, lay)
     assert rep.fails == 2 and "which is not there" in capsys.readouterr().out

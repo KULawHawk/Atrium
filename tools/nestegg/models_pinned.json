@@ -1912,7 +1912,7 @@
     {
       "what": "mineru.template.json (gcore.jsdelivr.net/gh/opendatalab/MinerU@master)",
       "reader": "MinerU",
-      "why": "config template, not a model; floating @master - worth pinning separately"
+      "why": "config template, not a model; never fetched by the installer: the kit ships MinerU's own template from tag mineru-3.2.2-released as tools/nestegg/mineru.template-3.2.2.json (sha256 1ab17030ab61f15993fa582648056343462a1829eeec48c02be444135428c71e, checked by install_parts.py before use) and MinerU's config step runs with the web refused (Decision 102 A, R3b B1 12/27)"
     },
     {
       "what": "en_core_web_sm-3.8.0",
