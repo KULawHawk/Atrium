@@ -17,8 +17,9 @@ PARTS = json.loads((NESTEGG / "parts.json").read_text(encoding="utf-8"))
 
 @pytest.fixture(autouse=True)
 def _keep_process_env(monkeypatch):
-    """main() now sets pip-cache/temp variables for its own process (scratch_env); no test may leak them into the next."""
-    for k in ("PIP_CACHE_DIR", "TEMP", "TMP", "TMPDIR"):
+    """main() now sets pip-cache/temp variables (scratch_env) and PATH (add_prereq_paths) for its own process; no test
+    may leak them into the next."""
+    for k in ("PIP_CACHE_DIR", "TEMP", "TMP", "TMPDIR", "PATH"):
         was = os.environ.get(k)
         monkeypatch.setenv(k, was or "x")          # recorded: whatever main() does to it, the original comes back
         if was is None:
@@ -776,6 +777,27 @@ def test_reader_host_selftest_pass_fail_and_not_run(tmp_path, monkeypatch, capsy
             assert e["status"] == "FAIL" and "ImportError: boom" in out and rep.fails == 1
         else:
             assert e["status"] == "PASS" and e["host_selftest"].startswith("NOT_RUN") and "0.1.0a2" in out
+
+
+def test_reader_host_selftest_finds_the_mineru_program_on_path(tmp_path, monkeypatch) -> None:
+    """IN-18 stand-in: the MinerU pre-run check runs ``mineru`` by name; the self-test must see what a launcher sees.
+    A program already on PATH wins over one of the same name in the MinerU environment (nothing is shadowed)."""
+    m = _mod()
+    monkeypatch.setattr(m, "LOCKS", tmp_path / "locks")
+    envs = tmp_path / "envs"
+    _fake_env(envs, "Fake")
+    mine, theirs = m.env_bin(envs / "_mineru_cli", "shared-tool"), m.env_bin(tmp_path / "earlier", "shared-tool")
+    for exe in (m.env_bin(envs / "_mineru_cli", "mineru"), mine, theirs):
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("", encoding="utf-8")
+        exe.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(theirs.parent), os.environ["PATH"]]))
+    ok = f"bool(shutil.which('mineru')) and shutil.which('shared-tool').startswith({str(theirs.parent)!r})"
+    _fake_run_env(envs, "import shutil\n" + _HOST.format(ok=ok))
+    rep = m.Report()
+    e = m.reader_entry(rep, _reader_part("Fake"), envs, "PASS")
+    m.host_selftest(rep, [e], envs)
+    assert e["status"] == "PASS" and e["host_selftest"]["ok"] is True and rep.fails == 0
 
 
 def test_one_command_install_runs_both_phases_in_order_and_never_assumes_yes() -> None:
@@ -1786,11 +1808,49 @@ def test_capture_launcher_text_carries_the_mineru_lines(tmp_path: Path) -> None:
 
 def test_mineru_launcher_lines_point_at_the_install_config(tmp_path: Path) -> None:
     """Decision 102 A: every launcher sets MINERU_TOOLS_CONFIG_JSON to the install's own file and clears
-    CONCLAVE_MINERU_MODELS_DIR for its window only."""
+    CONCLAVE_MINERU_MODELS_DIR for its window only. Each also adds the MinerU program's folder to PATH (the reader
+    starts ``mineru`` by name; IN-18 stand-in: "program 'mineru' is not installed"), at the END: that folder holds a
+    python and pip too, which must not shadow any other."""
     m = _mod()
     envs = tmp_path / "envs"
+    cli = envs / "_mineru_cli" / ("Scripts" if m.WIN else "bin")
     assert m.mineru_launcher_lines(envs) == [f'set "MINERU_TOOLS_CONFIG_JSON={envs / "_models" / "mineru" / "mineru.json"}"',
-                                             'set "CONCLAVE_MINERU_MODELS_DIR="']
+                                             'set "CONCLAVE_MINERU_MODELS_DIR="', f'set "PATH=%PATH%;{cli}"']
+
+
+def test_phase1_tool_folders_go_first_on_path_for_this_process_only(tmp_path: Path, monkeypatch) -> None:
+    """IN-18 stand-in: Tesseract was installed but not on PATH (its installer never adds itself), so 7 parts failed.
+    A parts-only run in a fresh window reads the folders phase 1 recorded; a bad or missing record adds none."""
+    m = _mod()
+    tess, pop = tmp_path / "Tesseract-OCR", tmp_path / "poppler" / "bin"
+    tess.mkdir()
+    pop.mkdir(parents=True)
+    other = str(tmp_path / "other")
+    monkeypatch.setenv("PATH", os.pathsep.join([other, str(pop)]))
+    assert m.add_prereq_paths(tmp_path) == [] and os.environ["PATH"].startswith(other)  # no record yet
+    meta = tmp_path / ".adastra"
+    meta.mkdir()
+    record = meta / "prereqs.json"
+    for bad in ("not json", "[]", '{"found": []}', '{"nothing": 1}'):
+        record.write_text(bad, encoding="utf-8")
+        assert m.add_prereq_paths(tmp_path) == [], bad
+    record.write_text(json.dumps({"found": {"tesseract_dir": str(tess), "poppler_bin": str(pop),
+                                            "mutool_dir": str(tmp_path / "gone"), "git": "x"}}), encoding="utf-8-sig")
+    assert m.add_prereq_paths(tmp_path) == [str(tess), str(pop)]
+    assert os.environ["PATH"].split(os.pathsep) == [str(tess), str(pop), other]
+    assert m.local_env()["PATH"] == os.environ["PATH"] == m.pytest_env()["PATH"]  # the children get it
+
+
+def test_main_reads_the_recorded_tool_folders_from_the_install_root(tmp_path: Path, monkeypatch, capsys) -> None:
+    m = _mod()
+    tess = tmp_path / "Tesseract-OCR"
+    tess.mkdir()
+    (tmp_path / ".adastra").mkdir()
+    (tmp_path / ".adastra" / "prereqs.json").write_text(json.dumps({"found": {"tesseract_dir": str(tess)}}), encoding="utf-8")
+    monkeypatch.setattr(m, "has_nvidia", lambda: False)
+    m.main(["--src", str(tmp_path / "src"), "--envs", str(tmp_path / "envs"), "--only", "no-such-part", "--dry-run"])
+    assert os.environ["PATH"].split(os.pathsep)[0] == str(tess)
+    assert "put on PATH" in capsys.readouterr().out
 
 
 def test_pinned_models_guards_reviewer_3_listed(tmp_path: Path, monkeypatch, capsys) -> None:
