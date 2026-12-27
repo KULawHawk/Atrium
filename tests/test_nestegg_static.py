@@ -374,3 +374,21 @@ def test_done_stays_one_line_for_the_windows_proof_and_comes_before_the_trap() -
     assert line.count("{") == line.count("}") and "& $script:WriteResult $Line" in line
     body = src.split("\n)\n", 1)[1]  # after the param block
     assert body.index("function Done") < body.index("$ErrorActionPreference = 'Stop'") < body.index("\ntrap {")
+
+
+@pytest.mark.skipif(_pwsh() is None, reason="needs a pwsh to run the guard block")
+def test_a_failed_pwsh7_relaunch_ends_with_its_own_fail_line(tmp_path: Path) -> None:
+    """R3b N7 on #208: Done does not exist yet inside the guard, so a relaunch that cannot start must not reach the trap."""
+    import hashlib
+    stub = tmp_path / "not-a-program"
+    stub.write_text("not a program", encoding="utf-8")   # right hash, cannot be started
+    stub.chmod(0o755)
+    rc, out = _run_guard(tmp_path, "Install-AdAstra.ps1", 5, stub, hashlib.sha256(stub.read_bytes()).hexdigest(), False)
+    assert rc == 1 and "NESTEGG-INSTALL: FAIL - " in out and "could not be started" in out
+    assert "Done" not in out and "GUARD: PASSED THROUGH" not in out
+
+
+def test_the_pwsh7_relaunch_catches_its_own_failure() -> None:
+    block = _guard_block("Install-AdAstra.ps1")   # also checked where no pwsh is installed
+    assert "try { & $Pwsh7 @fwd } catch {" in block and "NESTEGG-INSTALL: FAIL - " in block and "Done " not in block
+
