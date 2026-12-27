@@ -659,8 +659,8 @@ def doctor_mineru_config(rep: Report, lay: Layout) -> None:
             lines = [ln.strip() for ln in text.splitlines()]
             if not all(w in lines for w in want):
                 bad += 1
-                rep.row("FAIL", label, f"{f} does not point MinerU at {ip.mineru_own_config(lay.envs)} "
-                                       "(run the installer again to rewrite its launchers)")
+                rep.row("FAIL", label, f"{f} does not point MinerU at {ip.mineru_own_config(lay.envs)} or does not put "
+                                       "the MinerU and Marker programs on PATH (run the installer again to rewrite its launchers)")
     home = Path.home() / "mineru.json"
     if home.exists():
         rep.row("INFO", label, f"{home} exists; Ad Astra does not read it and left it untouched")
