@@ -151,6 +151,8 @@ jobs:
         # The file is named by its pinned sha256 and re-hashed by htrlens_models.py before use; a cache hit is never
         # trusted unchecked. On a miss the script tries the saved copies, then Zenodo (3 tries), and FAILs loudly,
         # naming each source, if none gives the pinned bytes. The cache only fills after a verified run.
+        # In this job the saved-copy releases are skipped (no gh sign-in; this repository's token cannot read the
+        # private saved-copies repository), so here the sources are the cache and Zenodo.
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/kraken-cache

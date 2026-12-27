@@ -25,6 +25,7 @@ import sys
 import shutil
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -100,6 +101,9 @@ def _install_root() -> Path:  # pragma: no cover - reads the part's marker file
 
 ZENODO_TRIES = 3
 ZENODO_WAIT_SECONDS = (5, 20)
+ZENODO_API = "https://zenodo.org/api/records/"
+ZENODO_TIMEOUT_SECONDS = 60
+USER_AGENT = "nestegg-fetch/1"  # some hosts refuse Python's default; no other header is sent
 
 
 def _from_cache_dir(k: dict, work: Path) -> Path | None:
@@ -114,21 +118,46 @@ def _from_saved_copies(rep: "Report", k: dict, work: Path) -> Path | None:  # pr
     dest = work / k["file_name"]
     notes: list[str] = []
     rc = sc.fetch_one(k["sha256"], k.get("bytes"), k["file_name"], dest, sc.load_config(), _install_root(), say=notes.append)
-    return dest if rc == 0 and dest.is_file() else None
+    got = dest if rc == 0 and dest.is_file() else None
+    for note in notes:  # say why each copy gave nothing; a changed copy is said even when another one served
+        if note.startswith("WARN") or (got is None and note.startswith(("SKIP", "FAIL"))):
+            rep.row("WARN", "Kraken model", "saved copies: " + " ".join(note[4:].split())[:200])
+    return got
 
 
-def _from_zenodo(rep: "Report", k: dict, work: Path) -> Path | None:  # pragma: no cover - needs the network and kraken
-    from kraken import repo as kraken_repo  # the reader's own fetcher
+def _open(url: str, opener):
+    return opener(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=ZENODO_TIMEOUT_SECONDS)
 
+
+def _zenodo_url(rep: "Report", k: dict, opener) -> str:
+    """The file's download address from the pinned record's REST entry; if that cannot be read, the manifest's url."""
+    record = k["doi"].rsplit("zenodo.", 1)[-1]
+    try:
+        with _open(ZENODO_API + record, opener) as r:
+            files = json.load(r)["files"]
+        return next(f["links"]["self"] for f in files if f["key"] == k["file_name"])
+    except Exception as exc:
+        rep.row("WARN", "Kraken model", f"Zenodo record {record} unreadable ({type(exc).__name__}: {str(exc)[:120]}); "
+                                        "using the manifest url")
+        return k["url"]
+
+
+def _from_zenodo(rep: "Report", k: dict, work: Path, opener=None) -> Path | None:
+    """Stream the file into a new folder under `work`. No Content-Length is needed (Zenodo sends it chunked, which
+    kraken's own get_model cannot read). The size is compared afterwards; the caller's sha256 check is the gate."""
+    opener = opener or urllib.request.urlopen
     last = "no attempt"
     for n in range(1, ZENODO_TRIES + 1):
         try:
-            got = Path(kraken_repo.get_model(k["doi"], str(work)))
-            got = got if got.is_absolute() else work / got
-            if got.is_file():
-                return got
-            last = "kraken fetched no file"
-        except Exception as exc:  # a Zenodo timeout (504) is a source failure, never a pass
+            url = _zenodo_url(rep, k, opener)
+            dest = Path(tempfile.mkdtemp(prefix="zenodo-", dir=work)) / k["file_name"]
+            with _open(url, opener) as r, dest.open("xb") as fh:
+                shutil.copyfileobj(r, fh, 1 << 20)
+            size = dest.stat().st_size
+            if k.get("bytes") is None or size == k["bytes"]:
+                return dest
+            last = f"got {size} bytes, pinned {k['bytes']}"
+        except Exception as exc:  # a Zenodo timeout (504) or a cut stream is a source failure, never a pass
             last = f"{type(exc).__name__}: {exc}"
         rep.row("WARN", "Kraken model", f"Zenodo try {n} of {ZENODO_TRIES} failed: {last[:160]}")
         if n < ZENODO_TRIES:
