@@ -83,6 +83,15 @@ def kraken_cache_dir() -> Path:  # pragma: no cover - needs click from the reade
     return Path(click.get_app_dir("kraken"))
 
 
+def _serialise_hf_symlink_check() -> None:  # pragma: no cover - needs huggingface_hub from the reader's venv
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("nestegg_hf_spoke_run", HERE / "hf_spoke_run.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.serialise_symlink_check()
+
+
 def _saved_copies_module():  # pragma: no cover - loads the sibling script
     import importlib.util
 
@@ -271,6 +280,7 @@ def fetch_trocr(rep: Report, man: dict, dry: bool, measure: bool) -> None:
         if snap:
             rep.row("INFO", "TrOCR source", "saved copy")
     if snap is None:
+        _serialise_hf_symlink_check()
         snap = Path(snapshot_download(t["repo_id"], revision=t["revision"], allow_patterns=names))
     if measure:
         for n in names:
