@@ -1,0 +1,177 @@
+{
+ "_about": "The (part, module) pairs the import probe FAILed on 340 (IN-11 v6l) and the proof each would need; used by probe_absent_proof.py only. It adds no ignore (Decision 117 is open). lazy = file:line at the Conclave pin in release_pins.json (1c4b5622).",
+ "pairs": [
+  {
+   "part": "contracts",
+   "module": "colpali_engine",
+   "lazy": [
+    "conclave_lens_colpaliverify/src/conclave_lens_colpaliverify/backend.py:356"
+   ],
+   "entry": [
+    "conclave.contracts",
+    "conclave_harness_adapters"
+   ],
+   "smoke": "recall_verifier"
+  },
+  {
+   "part": "contracts",
+   "module": "peft",
+   "lazy": [
+    "conclave_lens_colpaliverify/src/conclave_lens_colpaliverify/backend.py:357"
+   ],
+   "entry": [
+    "conclave.contracts",
+    "conclave_harness_adapters"
+   ],
+   "smoke": "recall_verifier"
+  },
+  {
+   "part": "e2e_regression",
+   "module": "colpali_engine",
+   "lazy": [
+    "conclave_lens_colpaliverify/src/conclave_lens_colpaliverify/backend.py:356"
+   ],
+   "entry": [
+    "conclave_e2e_regression.pipeline",
+    "conclave_e2e_regression.cases"
+   ],
+   "smoke": "recall_verifier"
+  },
+  {
+   "part": "e2e_regression",
+   "module": "peft",
+   "lazy": [
+    "conclave_lens_colpaliverify/src/conclave_lens_colpaliverify/backend.py:357"
+   ],
+   "entry": [
+    "conclave_e2e_regression.pipeline",
+    "conclave_e2e_regression.cases"
+   ],
+   "smoke": "recall_verifier"
+  },
+  {
+   "part": "sequoia_bridge",
+   "module": "colpali_engine",
+   "lazy": [
+    "conclave_lens_colpaliverify/src/conclave_lens_colpaliverify/backend.py:356"
+   ],
+   "entry": [
+    "conclave_to_sequoia",
+    "pipeline_wiring"
+   ],
+   "smoke": "bridge_recall_scan"
+  },
+  {
+   "part": "sequoia_bridge",
+   "module": "peft",
+   "lazy": [
+    "conclave_lens_colpaliverify/src/conclave_lens_colpaliverify/backend.py:357"
+   ],
+   "entry": [
+    "conclave_to_sequoia",
+    "pipeline_wiring"
+   ],
+   "smoke": "bridge_recall_scan"
+  },
+  {
+   "part": "positional_match",
+   "module": "conclave_locutus_pack",
+   "lazy": [
+    "conclave_infra_votingengine/src/conclave_voting/shape_veto.py:221",
+    "conclave_infra_votingengine/src/conclave_voting/atlas_flag.py:158"
+   ],
+   "entry": [
+    "conclave_positional_match",
+    "conclave_voting.api"
+   ],
+   "smoke": "vote_without_packs"
+  },
+  {
+   "part": "positional_match",
+   "module": "locutus",
+   "lazy": [
+    "conclave_infra_votingengine/src/conclave_voting/shape_veto.py:227",
+    "conclave_infra_votingengine/src/conclave_voting/atlas_flag.py:110",
+    "conclave_infra_votingengine/src/conclave_voting/atlas_flag.py:168",
+    "conclave_infra_votingengine/src/conclave_voting/atlas_flag.py:216"
+   ],
+   "entry": [
+    "conclave_positional_match",
+    "conclave_voting.api"
+   ],
+   "smoke": "vote_without_packs"
+  },
+  {
+   "part": "positional_match",
+   "module": "torch",
+   "lazy": [
+    "conclave_infra_lensrunner/src/conclave_lensrunner/api.py:1473"
+   ],
+   "entry": [
+    "conclave_positional_match",
+    "conclave_voting.api"
+   ],
+   "smoke": "positional_match_one"
+  },
+  {
+   "part": "stage1_triage",
+   "module": "anthropic",
+   "lazy": [
+    "conclave_infra_documentprofiler/src/conclave_profiler/vlm.py:552"
+   ],
+   "entry": [
+    "conclave_stage1_triage"
+   ],
+   "smoke": "stage1_request",
+   "no_proof": "the only path that skips it says nothing: conclave_infra_documentprofiler/src/conclave_profiler/vlm.py:549-554 returns None and vlm.py:245-247 returns 'vlm_unavailable' with no log or print; the token is only stored in DocumentProfile.fallback_path_taken, which stage1_triage drops (profile_translation.py:112)"
+  },
+  {
+   "part": "stage1_triage",
+   "module": "torch",
+   "lazy": [
+    "conclave_infra_lensrunner/src/conclave_lensrunner/api.py:1473"
+   ],
+   "entry": [
+    "conclave_stage1_triage"
+   ],
+   "smoke": "stage1_request"
+  },
+  {
+   "part": "observatory_triage",
+   "module": "conclave_locutus_pack",
+   "lazy": [
+    "conclave_infra_votingengine/src/conclave_voting/shape_veto.py:221",
+    "conclave_infra_votingengine/src/conclave_voting/atlas_flag.py:158"
+   ],
+   "entry": [
+    "conclave_observatory_triage",
+    "conclave_voting.api"
+   ],
+   "smoke": "vote_without_packs"
+  },
+  {
+   "part": "observatory_triage",
+   "module": "conclave_observatory_sink",
+   "lazy": [
+    "conclave_infra_apexbridge/src/curatorplug_conclave/wiring.py:495"
+   ],
+   "entry": [
+    "conclave_observatory_triage",
+    "curatorplug_conclave.wiring"
+   ],
+   "smoke": "observatory_without_sink",
+   "notice": "conclave_observatory_sink"
+  },
+  {
+   "part": "observatory_triage",
+   "module": "torch",
+   "lazy": [
+    "conclave_infra_lensrunner/src/conclave_lensrunner/api.py:1473"
+   ],
+   "entry": [
+    "conclave_observatory_triage"
+   ],
+   "smoke": "triage_recommend"
+  }
+ ]
+}
