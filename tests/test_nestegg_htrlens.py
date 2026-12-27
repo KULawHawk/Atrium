@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import re
 from pathlib import Path
@@ -162,3 +163,97 @@ def test_workflow_wires_the_kraken_cache_into_both_steps() -> None:
     sha = json.loads(MANIFEST.read_text(encoding="utf-8"))["kraken"]["sha256"]
     assert f"key: kraken-{sha}" in wf
     assert wf.count("NESTEGG_KRAKEN_CACHE_DIR: ${{ runner.temp }}/kraken-cache") == 2
+
+
+# --- Zenodo leg: a chunked answer has no Content-Length; the sha256 is still the only way to pass ------------------
+
+class _Chunked(io.BytesIO):
+    headers: dict = {}  # no Content-Length, as Zenodo's chunked downloads answer
+
+
+def _opener(body: bytes | None, seen: list, record: bytes | None = None):
+    def opener(request, timeout):
+        url = request.full_url
+        seen.append(url)
+        if "/api/records/" in url and not url.endswith("/content"):
+            if record is None:
+                raise OSError("504 record")
+            return _Chunked(record)
+        if body is None:
+            raise OSError("504 file")
+        return _Chunked(body)
+    return opener
+
+
+def _zk(data: bytes = b"kraken-bytes") -> dict:
+    return {**_k(data), "doi": "10.5281/zenodo.123", "url": "https://zenodo.org/records/123/files/m.mlmodel?download=1"}
+
+
+_RECORD = json.dumps({"files": [
+    {"key": "metadata.json", "links": {"self": "https://zenodo.org/api/records/123/files/metadata.json/content"}},
+    {"key": "m.mlmodel", "links": {"self": "https://zenodo.org/api/records/123/files/m.mlmodel/content"}}]}).encode()
+
+
+def _zsrc(m, rep, k, work, opener):
+    return ("Zenodo", lambda: m._from_zenodo(rep, k, work, opener=opener))
+
+
+def test_zenodo_chunked_answer_passes_on_the_right_sha(tmp_path: Path, capsys) -> None:
+    m, k, seen = _mod(), _zk(), []
+    rep = m.Report()
+    got, label = m.obtain_kraken(rep, k, tmp_path, sources=(_zsrc(m, rep, k, tmp_path, _opener(b"kraken-bytes", seen, _RECORD)),))
+    assert label == "Zenodo" and got.name == "m.mlmodel" and got.read_bytes() == b"kraken-bytes" and rep.fails == 0
+    assert seen == ["https://zenodo.org/api/records/123", "https://zenodo.org/api/records/123/files/m.mlmodel/content"]
+
+
+def test_zenodo_unreadable_record_uses_the_manifest_url(tmp_path: Path, capsys) -> None:
+    m, k, seen = _mod(), _zk(), []
+    rep = m.Report()
+    assert m.obtain_kraken(rep, k, tmp_path, sources=(_zsrc(m, rep, k, tmp_path, _opener(b"kraken-bytes", seen)),))
+    assert seen[-1] == k["url"] and "using the manifest url" in capsys.readouterr().out
+
+
+def test_zenodo_wrong_bytes_warn_and_the_next_source_is_tried(tmp_path: Path, monkeypatch, capsys) -> None:
+    m, k = _mod(), _zk()
+    monkeypatch.setattr(m, "ZENODO_WAIT_SECONDS", (0, 0))
+    good = tmp_path / "good.bin"
+    good.write_bytes(b"kraken-bytes")
+    for n, (body, said) in enumerate(((b"KRAKEN-BYTES", "Zenodo gave sha256"), (b"short", "got 5 bytes, pinned 12"))):
+        work = tmp_path / str(n)
+        work.mkdir()
+        rep = m.Report()
+        res = m.obtain_kraken(rep, k, work, sources=(_zsrc(m, rep, k, work, _opener(body, [], _RECORD)),
+                                                       ("next", _src(good, [], "next"))))
+        assert res == (good, "next") and rep.fails == 0
+        assert said in capsys.readouterr().out
+
+
+def test_zenodo_and_all_sources_down_is_a_fail(tmp_path: Path, monkeypatch, capsys) -> None:
+    m, k, seen = _mod(), _zk(), []
+    monkeypatch.setattr(m, "ZENODO_WAIT_SECONDS", (0, 0))
+    rep = m.Report()
+    res = m.obtain_kraken(rep, k, tmp_path, sources=(("CI cache", _src(None, [], "a")),
+                                                       ("saved copies", _src(None, [], "b")),
+                                                       _zsrc(m, rep, k, tmp_path, _opener(None, seen))))
+    assert res is None and rep.fails == 1 and rep.final() == 1
+    out = capsys.readouterr().out
+    assert out.count("Zenodo try ") == 3 and "Zenodo: nothing" in out and out.rstrip().endswith("NESTEGG-HTRLENS: FAIL 1")
+
+
+def test_saved_copies_leg_says_why_it_gave_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
+    m, k = _mod(), _zk()
+
+    class Fake:
+        def load_config(self):
+            return {}
+
+        def fetch_one(self, sha, size, name, dest, cfg, root, say):
+            say(f"SKIP  {name:<28} saved models release: GitHub CLI not signed in")
+            say(f"SAVED-COPY: FAIL {name}: not found")
+            return 1
+
+    monkeypatch.setattr(m, "_saved_copies_module", Fake)
+    rep = m.Report()
+    assert m._from_saved_copies(rep, k, tmp_path) is None and rep.fails == 0
+    out = capsys.readouterr().out
+    assert "WARN" in out and "saved models release: GitHub CLI not signed in" in out and "SAVED-COPY:" not in out
