@@ -4,7 +4,7 @@
  "status": "draft",
  "about": "The commits the installer puts in <InstallRoot>\\src (fetch_code.py). 'draft' = the main heads read 2026-11-28 10:25 PM CT (refreshed for the IN-11 PC install: the 11/24 heads predate the Doctor and phase 4), NOT a tested release: an install from them ends HOLD. Only Jake's RC manifest (go-live, overnight C-3) may change status to 'tested', with the SHAs it tested.",
  "repos": {
-  "Conclave": {"repo": "KULawHawk/Conclave", "commit": "7c26a6bf8b390ee6f766708f3fff0c6750956108"},
+  "Conclave": {"repo": "KULawHawk/Conclave", "commit": "1c4b5622983b4ae28e23d1160488b8b836a10e32"},
   "locutus": {"repo": "KULawHawk/Locutus", "commit": "82053c5e051595eeb9d410c2887e10e639f2c7a0"},
   "sequoia": {"repo": "KULawHawk/Sequoia", "commit": "b487fd742460ae6301e0caaf0576c325a50c159b"},
   "obsidian": {"repo": "KULawHawk/Obsidian", "commit": "fe64a3752aabb401dacba27f0dd0b1f8656019e5"},
