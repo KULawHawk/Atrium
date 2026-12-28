@@ -1,1 +1,2 @@
 tools/nestegg/mineru.template-3.2.2.json -text
+tools/nestegg/wheels/*.whl binary

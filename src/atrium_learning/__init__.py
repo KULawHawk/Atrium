@@ -8,6 +8,7 @@ It has no rules of its own about what is safe: each aim hands in its own gate.
 from atrium_learning.folder import (
     ADD_BACK_DAYS,
     AIMS,
+    AIM_LABELS,
     CLASSES,
     HOLD_REASONS,
     SUBFOLDERS,
@@ -21,6 +22,7 @@ from atrium_learning.folder import (
 __all__ = [
     "ADD_BACK_DAYS",
     "AIMS",
+    "AIM_LABELS",
     "CLASSES",
     "HOLD_REASONS",
     "SUBFOLDERS",

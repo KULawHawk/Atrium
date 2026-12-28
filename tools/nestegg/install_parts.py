@@ -603,6 +603,9 @@ def saved_file_names() -> dict[str, str]:
 HOME_GAPS: list[str] = []  # files placed this run whose home copy could not be made (option A fallback refused)
 
 
+TLS_SAID: set[str] = set()  # the verifier line and each refused host are said once per run
+
+
 def _saved_say(m: str, fh) -> None:
     """Every saved-copy line goes to the part's log; a copy whose bytes changed is also a WARN row on screen
     (Jake's no-silent-failure rule): the install still goes on from the next copy, but nobody misses it."""
@@ -612,6 +615,19 @@ def _saved_say(m: str, fh) -> None:
         print(f"{'FAIL':<5} {'home copy':<30} {m[6:].strip()}", flush=True)
     elif m.startswith("WARN"):
         print(f"{'WARN':<5} {'saved copy changed':<30} {m[6:].strip()}", flush=True)
+    elif m.startswith("INFO  TLS verifier") and m not in TLS_SAID:
+        TLS_SAID.add(m)
+        print(f"{'INFO':<5} {'TLS verifier':<30} {m[6:].split('verifier', 1)[1].strip()}", flush=True)
+    elif m.startswith("FAIL") and "certificate verifier not loaded: " in m:
+        why = m.split("certificate verifier not loaded: ", 1)[1].strip()
+        if why not in TLS_SAID:  # once per run; every file's row is in the part's log
+            TLS_SAID.add(why)
+            print(f"{'FAIL':<5} {'TLS verifier':<30} certificate verifier not loaded: {why}", flush=True)
+    elif m.startswith("FAIL") and "certificate not verified: host " in m:
+        host = m.split("certificate not verified: host ", 1)[1].split()[0]
+        if host not in TLS_SAID:  # one row per host on screen; every file's row is in the part's log
+            TLS_SAID.add(host)
+            print(f"{'FAIL':<5} {'TLS ' + host:<30} {m[6:].strip()}", flush=True)
 
 
 def target_tags(py: Path) -> list[str] | None:
@@ -888,6 +904,8 @@ def _build_env(rep: Report, part: dict, src: Path, envs: Path, env: Path, log: P
         if r.returncode:
             rep.row("FAIL", f"{name} import", f"{mod} does not import: {(r.stderr or '').strip().splitlines()[-1:]}")
             return False
+    if not share_load(rep, part, py):
+        return False
     try:  # how an installed program finds the install root (learning folders etc.): <env>/adastra.json, read-only for it
         env.mkdir(parents=True, exist_ok=True)
         (env / "adastra.json").write_text(json.dumps({"install_root": str(INSTALL_ROOT.get("root") or envs.parent),
@@ -1131,6 +1149,50 @@ print(json.dumps(out))
 
 OLD_TORCH_IGNORE = {"OcrTesseract", "OcrPaddle", "PdfText", "votingengine"}  # the 11/22 torch ignores, left as they
 # were: these four stay UNPROVEN (no torch_free_entry yet); every other part that ignores torch must carry an entry
+
+
+# The Workbench's in-app Share (Conclave #3951) loads Obsidian's share engine lazily, on the first click, so a
+# missing package would only show then. This loads all of it at install time, in the part's own environment:
+# the engine entry, every outside package it reaches (some only inside functions), and the pinned name model.
+SHARE_LOAD = r'''
+import importlib, json, sys
+from pathlib import Path
+out = {}
+try:
+    mod, obj = sys.argv[1].split(":")
+    getattr(importlib.import_module(mod), obj)
+    for name in ("obsidian.dantes", "obsidian.vault", "pikepdf", "pymupdf", "PIL.Image", "pdfminer.high_level",
+                 "pykeepass", "py7zr", "pytesseract", "cryptography", "argon2", "spacy", "en_core_web_sm"):
+        importlib.import_module(name)
+    import en_core_web_sm
+    from obsidian.detect import NER_MODEL, PINNED_MODELS, Ner
+    ner = Ner.load(Path(en_core_web_sm.__file__).parent / NER_MODEL, PINNED_MODELS[NER_MODEL])
+    if ner is None:
+        raise RuntimeError("the name model en_core_web_sm did not load (missing, or not the pinned content)")
+    list(ner.entities("Jane Smith visited Boston."))
+except Exception as exc:
+    out["error"] = f"{type(exc).__name__}: {exc}"
+print(json.dumps(out))
+'''
+
+
+def share_load(rep: Report, part: dict, py: Path) -> bool:
+    """A part that names "share_load" (module:object) must load the whole share engine here, or FAIL by name."""
+    entry = part.get("share_load")
+    if not entry:
+        return True
+    label = f"{part['name']} share engine load"
+    r = subprocess.run([py, "-I", "-c", SHARE_LOAD, entry], env=local_env(), capture_output=True, text=True)
+    try:
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        rep.row("FAIL", label, f"the load did not finish: {(r.stderr or r.stdout)[-200:]}")
+        return False
+    if r.returncode or got.get("error"):
+        rep.row("FAIL", label, f"{entry}: {got.get('error') or f'exit {r.returncode}'}")
+        return False
+    rep.row("PASS", label, f"{entry} and its packages import, and the pinned name model loads")
+    return True
 
 
 def torch_free_proof(rep: Report, part: dict, py: Path) -> bool:
@@ -1893,7 +1955,7 @@ def models(rep: Report, part: dict, src: Path, repo: Path, envs: Path, py: Path,
             rep.row("PASS" if rc == 0 else "FAIL", label, "Kraken + TrOCR fetched, hash-checked, load offline" if rc == 0 else f"see {log}")
         elif step == "spoke_script":
             args = [a.replace("{models}", str(mdir)) for a in m.get("args", [])]
-            rc = run([py, m["script"], *args], log, cwd=spoke)
+            rc = run([py, HERE / "hf_spoke_run.py", m["script"], *args], log, cwd=spoke)
             exp = m.get("expect_abs", "").replace("{models}", str(mdir)) or (str(spoke / m["expect"]) if m.get("expect") else "")
             ok = rc == 0 and (not exp or Path(exp).is_file())
             if not ok:
@@ -2295,6 +2357,8 @@ def scratch_env(root: Path, environ: dict | None = None, make: bool = True) -> d
             done[k] = str(v)
             if make:
                 v.mkdir(parents=True, exist_ok=True)
+    # huggingface_hub 0.36.2 does not read HF_HUB_DISABLE_SYMLINKS (only the _WARNING one); hf_spoke_run.py is what
+    # closes its first-use race, for this volume and for a standard Windows account.
     # exFAT/FAT cannot make symlinks. huggingface_hub probes for that on first use and falls back to plain copies, but
     # the first model download raced that probe on E: and died with [WinError 1] (IN-11 v6c, FormFieldLens). Say it up
     # front: the cache then holds plain files in snapshots/, which the readers load the same way. Process-only.
