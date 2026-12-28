@@ -30,7 +30,7 @@
     "obsidian": {
       "repo": "KULawHawk/Obsidian",
       "dir": "Obsidian",
-      "pinned_commit": "0c2dcf2",
+      "pinned_commit": "685eabf",
       "contract_dirs": [
         "src/obsidian/contracts"
       ]
@@ -253,7 +253,7 @@
       "path": "src/obsidian/contracts/share_record.v1.schema.json",
       "kind": "json_schema",
       "const_pointer": "/properties/contract/const",
-      "sha256": "36f8ed4d7a3401aaf38f84fec693b3e6f8d502eda803a19c30fe5aba400cabf8"
+      "sha256": "67c731bbc1f624cb2b113ca32dcb29bdcfa3448772a4664ce54907227002cd03"
     },
     {
       "name": "KBInput/1",
