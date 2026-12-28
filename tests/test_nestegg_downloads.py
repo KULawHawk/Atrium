@@ -187,3 +187,91 @@ def test_the_installer_runs_part_model_scripts_through_the_wrapper(tmp_path: Pat
     part = {"name": "P", "roots": ["spoke"], "models": [{"step": "spoke_script", "script": "scripts/download_models.py"}]}
     ip.models(ip.Report(), part, tmp_path, tmp_path, tmp_path / "envs", Path("py"), tmp_path / "x.log")
     assert cmds == [[Path("py"), ip.HERE / "hf_spoke_run.py", "scripts/download_models.py"]]
+
+
+def test_a_certificate_refused_after_a_redirect_names_the_redirect_host(tmp_path: Path, monkeypatch) -> None:
+    import email.message
+    import io
+    import urllib.response
+
+    sc = _load("saved_copies")
+    monkeypatch.setattr(sc, "_windows", lambda: True)
+    _fake_truststore(monkeypatch)
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    for name in ("no_proxy", "NO_PROXY", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.invalid:3128")  # the proxy must not be the host named
+
+    def open_(self, req):
+        if "models.example.invalid" in req.full_url:
+            headers = email.message.Message()
+            headers["Location"] = "https://cdn.example.invalid/m.onnx"
+            resp = urllib.response.addinfourl(io.BytesIO(), headers, req.full_url, 302)
+            resp.msg = "Found"
+            return resp
+        raise urllib.error.URLError(ssl.SSLCertVerificationError("unable to get local issuer certificate"))
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", open_)
+    # a non-2xx answer reaches the redirect handler through the error processor, as with a real server
+    rows: list[str] = []
+    assert _origin(tmp_path, sc, rows.append) is None
+    fail = [r for r in rows if r.startswith("FAIL")]
+    assert len(fail) == 1 and "certificate not verified: host cdn.example.invalid " in fail[0], rows
+
+
+@pytest.mark.parametrize("bad", ["missing", "changed"])
+def test_a_verifier_that_cannot_load_is_one_fail_line_on_screen(tmp_path: Path, monkeypatch, capsys, bad: str) -> None:
+    sc = _load("saved_copies")
+    monkeypatch.setattr(sc, "_windows", lambda: True)
+    wheel = tmp_path / "w.whl"
+    if bad == "changed":
+        wheel.write_bytes(b"other")
+    monkeypatch.setattr(sc, "TRUSTSTORE_WHEEL", wheel)
+    rows: list[str] = []
+    assert _origin(tmp_path, sc, rows.append) is None
+    ip = _load("install_parts")
+    with (tmp_path / "log").open("w", encoding="utf-8") as log:
+        for row in rows + rows:
+            ip._saved_say(row, log)
+    screen = capsys.readouterr().out.splitlines()
+    assert len([ln for ln in screen if ln.startswith("FAIL") and "certificate verifier not loaded: " in ln]) == 1, screen
+
+
+def test_a_hub_without_the_symlink_check_is_a_loud_stop(capsys) -> None:
+    run = _load("hf_spoke_run")
+    with pytest.raises(SystemExit) as stop:
+        run.serialise_symlink_check(types.ModuleType("file_download"))
+    assert stop.value.code == 1
+    assert "FAIL: huggingface_hub has no are_symlinks_supported" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("lock", ["GotOcrUnified_py3.13", "FormFieldLens_py3.13", "ColPaliVerify_py3.13", "HtrLens_py3.12"])
+def test_the_parts_the_symlink_lock_patches_pin_the_hub_it_was_written_for(lock: str) -> None:
+    text = (NESTEGG / "locks" / "lists" / f"{lock}.txt").read_text(encoding="utf-8")
+    assert re.search(r"(?m)^huggingface[-_]hub==0\.36\.2\b", text)
+
+
+# R3b #211 N1: the two mutants that survived the first round.
+@pytest.mark.parametrize("err", [ImportError("no module named truststore"), OSError("crypt32 could not be loaded")])
+def test_a_verifier_import_failure_never_falls_back_to_another_store(monkeypatch, err) -> None:
+    sc = _load("saved_copies")
+    monkeypatch.setattr(sc, "_windows", lambda: True)
+    real_import = __builtins__["__import__"] if isinstance(__builtins__, dict) else __builtins__.__import__
+
+    def fake_import(name, *a, **k):
+        if name == "truststore":
+            raise err
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr("builtins.__import__", fake_import)
+    monkeypatch.setattr(ssl, "create_default_context", lambda *a, **k: pytest.fail("fell back to Python's own store"))
+    with pytest.raises(sc.VerifierMissing):
+        sc.tls_context()
+
+
+def test_htrlens_runs_the_symlink_lock_before_it_downloads() -> None:
+    src = (NESTEGG / "htrlens_models.py").read_text(encoding="utf-8")
+    body = src.split("def _serialise_hf_symlink_check", 1)[1]
+    assert "mod.serialise_symlink_check()" in body.split("\ndef ", 1)[0]
+    callers = [ln for ln in src.splitlines() if "_serialise_hf_symlink_check()" in ln and not ln.lstrip().startswith("def ")]
+    assert callers, "htrlens_models.py defines the symlink lock but never calls it"

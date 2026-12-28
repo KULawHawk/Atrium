@@ -615,6 +615,11 @@ def _saved_say(m: str, fh) -> None:
     elif m.startswith("INFO  TLS verifier") and m not in TLS_SAID:
         TLS_SAID.add(m)
         print(f"{'INFO':<5} {'TLS verifier':<30} {m[6:].split('verifier', 1)[1].strip()}", flush=True)
+    elif m.startswith("FAIL") and "certificate verifier not loaded: " in m:
+        why = m.split("certificate verifier not loaded: ", 1)[1].strip()
+        if why not in TLS_SAID:  # once per run; every file's row is in the part's log
+            TLS_SAID.add(why)
+            print(f"{'FAIL':<5} {'TLS verifier':<30} certificate verifier not loaded: {why}", flush=True)
     elif m.startswith("FAIL") and "certificate not verified: host " in m:
         host = m.split("certificate not verified: host ", 1)[1].split()[0]
         if host not in TLS_SAID:  # one row per host on screen; every file's row is in the part's log

@@ -18,7 +18,8 @@ from pathlib import Path
 
 
 def serialise_symlink_check(file_download=None) -> bool:
-    """Wrap huggingface_hub.file_download.are_symlinks_supported in a lock. False (said) when there is nothing to wrap."""
+    """Wrap huggingface_hub.file_download.are_symlinks_supported in a lock. False (said) when huggingface_hub is not
+    importable; SystemExit(1) when it is there but has no such function (the pinned version changed)."""
     if file_download is None:
         try:
             from huggingface_hub import file_download
@@ -27,8 +28,8 @@ def serialise_symlink_check(file_download=None) -> bool:
             return False
     original = getattr(file_download, "are_symlinks_supported", None)
     if original is None:
-        print("WARN: this huggingface_hub has no are_symlinks_supported; not wrapped", flush=True)
-        return False
+        print("FAIL: huggingface_hub has no are_symlinks_supported; the symlink lock cannot be applied", flush=True)
+        raise SystemExit(1)
     if getattr(original, "adastra_locked", False):
         return True
     lock = threading.Lock()

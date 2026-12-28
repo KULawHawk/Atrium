@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -490,10 +491,12 @@ def _fetch_any(sha: str, size: int | None, name: str, dest: Path, cfg: dict, ins
                 if why is None:
                     _into_place(tmp, dest)
                     _home_link(home_folder(cfg, install_root), sha, dest, {"name": name, "bytes": dest.stat().st_size}, say, name)
+            except VerifierMissing as exc:
+                why = f"{VERIFIER_MISSING}{exc}; nothing was downloaded, and checking stays on"
             except OSError as exc:
                 why = f"download failed: {exc}"
                 if isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError):
-                    why = (f"{TLS_REFUSED}host {urllib.parse.urlsplit(origin_url).hostname} "
+                    why = (f"{TLS_REFUSED}host {getattr(exc, 'tls_host', None) or urllib.parse.urlsplit(origin_url).hostname} "
                            f"({getattr(exc, 'reason', exc)}); nothing was downloaded, and checking stays on")
             if why is not None and tmp.exists():
                 why += f" (the downloaded file is left at {tmp}; nothing deleted)"
@@ -502,7 +505,7 @@ def _fetch_any(sha: str, size: int | None, name: str, dest: Path, cfg: dict, ins
             continue
         if why is None:
             return label
-        if why.startswith(TLS_REFUSED):
+        if why.startswith((TLS_REFUSED, VERIFIER_MISSING)):
             say(f"FAIL  {name:<28} {label}: {why}")
         elif why.startswith(NO_SPACE):  # never a quiet skip: the next location would hit the same full disk
             say(f"FAIL  {name:<28} {label}: {why}")
@@ -747,6 +750,11 @@ USER_AGENT = "AdAstra-nestegg/1 (saved copies; +https://github.com/KULawHawk/Atr
 TRUSTSTORE_WHEEL = HERE / "wheels" / "truststore-0.10.5-py3-none-any.whl"
 TRUSTSTORE_SHA256 = "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c"  # as locks/SHA256SUMS_*.txt
 TLS_REFUSED = "certificate not verified: "  # prefix of a refusal by the certificate verifier (said as FAIL)
+VERIFIER_MISSING = "certificate verifier not loaded: "  # prefix when tls_context() cannot build it (said as FAIL)
+
+
+class VerifierMissing(OSError):
+    pass
 
 
 def _windows() -> bool:
@@ -761,19 +769,30 @@ def tls_context() -> tuple[ssl.SSLContext, str]:
     if not _windows():
         return ssl.create_default_context(), "Python's default certificate store"
     if not TRUSTSTORE_WHEEL.is_file() or sha256_file(TRUSTSTORE_WHEEL) != TRUSTSTORE_SHA256:
-        raise OSError(f"the Windows certificate verifier could not be loaded: {TRUSTSTORE_WHEEL.name} is missing from "
+        raise VerifierMissing(f"the Windows certificate verifier could not be loaded: {TRUSTSTORE_WHEEL.name} is missing from "
                       "the kit or does not match its pin")
     sys.path.insert(0, str(TRUSTSTORE_WHEEL))
     try:
         import truststore
-    except ImportError as exc:
-        raise OSError(f"the Windows certificate verifier could not be loaded ({exc})") from exc
+    except (ImportError, OSError) as exc:  # truststore loads crypt32 at import, which raises OSError
+        raise VerifierMissing(f"the Windows certificate verifier could not be loaded ({exc})") from exc
     finally:
         sys.path.remove(str(TRUSTSTORE_WHEEL))
     return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT), f"Windows certificate verifier (truststore {truststore.__version__})"
 
 
 _SAID_VERIFIER: set[str] = set()
+
+
+class _Https(urllib.request.HTTPSHandler):
+    """Records which host was being opened when an open failed: after a redirect it is not the recorded origin."""
+
+    def https_open(self, req):
+        try:
+            return super().https_open(req)
+        except urllib.error.URLError as exc:
+            exc.tls_host = urllib.parse.urlsplit(req.full_url).hostname  # not req.host: that is the proxy, if one is set
+            raise
 
 
 def _download(url: str, to: Path, say=lambda *_: None) -> None:
@@ -783,7 +802,7 @@ def _download(url: str, to: Path, say=lambda *_: None) -> None:
     if verifier not in _SAID_VERIFIER:
         _SAID_VERIFIER.add(verifier)
         say(f"INFO  {'TLS verifier':<28} {verifier}")
-    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context))
+    opener = urllib.request.build_opener(_Https(context=context))
     opener.addheaders = [("User-Agent", USER_AGENT)]
     urllib.request.install_opener(opener)
     urllib.request.urlretrieve(url, to)
