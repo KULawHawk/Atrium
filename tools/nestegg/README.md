@@ -109,3 +109,11 @@ these files, is ever shared beyond Jake, each of those programs must come with i
 offer (AGPL-3.0 section 6, GPL-2.0 section 3), and the AGPL also covers a modified mutool offered over a network.
 Python (PSF-2.0), the GitHub CLI (MIT) and Tesseract (Apache-2.0) need their licence notices kept. The VC++ runtime
 follows Microsoft's redistributable terms.
+
+## Downloads from original sites
+
+On Windows their certificates are checked by the Windows certificate verifier (truststore, shipped as
+`wheels/truststore-0.10.5-py3-none-any.whl` and used only when it matches its sha256), so a root Windows has not
+fetched yet is fetched as a browser would. Checking is never turned off; a refusal is a FAIL row naming the host.
+A part's own Hugging Face download script runs through `hf_spoke_run.py`, so an account that cannot make symlinks
+gets plain files (no Windows setting is changed).

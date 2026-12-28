@@ -600,6 +600,9 @@ def saved_file_names() -> dict[str, str]:
 HOME_GAPS: list[str] = []  # files placed this run whose home copy could not be made (option A fallback refused)
 
 
+TLS_SAID: set[str] = set()  # the verifier line and each refused host are said once per run
+
+
 def _saved_say(m: str, fh) -> None:
     """Every saved-copy line goes to the part's log; a copy whose bytes changed is also a WARN row on screen
     (Jake's no-silent-failure rule): the install still goes on from the next copy, but nobody misses it."""
@@ -609,6 +612,19 @@ def _saved_say(m: str, fh) -> None:
         print(f"{'FAIL':<5} {'home copy':<30} {m[6:].strip()}", flush=True)
     elif m.startswith("WARN"):
         print(f"{'WARN':<5} {'saved copy changed':<30} {m[6:].strip()}", flush=True)
+    elif m.startswith("INFO  TLS verifier") and m not in TLS_SAID:
+        TLS_SAID.add(m)
+        print(f"{'INFO':<5} {'TLS verifier':<30} {m[6:].split('verifier', 1)[1].strip()}", flush=True)
+    elif m.startswith("FAIL") and "certificate verifier not loaded: " in m:
+        why = m.split("certificate verifier not loaded: ", 1)[1].strip()
+        if why not in TLS_SAID:  # once per run; every file's row is in the part's log
+            TLS_SAID.add(why)
+            print(f"{'FAIL':<5} {'TLS verifier':<30} certificate verifier not loaded: {why}", flush=True)
+    elif m.startswith("FAIL") and "certificate not verified: host " in m:
+        host = m.split("certificate not verified: host ", 1)[1].split()[0]
+        if host not in TLS_SAID:  # one row per host on screen; every file's row is in the part's log
+            TLS_SAID.add(host)
+            print(f"{'FAIL':<5} {'TLS ' + host:<30} {m[6:].strip()}", flush=True)
 
 
 def target_tags(py: Path) -> list[str] | None:
@@ -1767,7 +1783,7 @@ def models(rep: Report, part: dict, src: Path, repo: Path, envs: Path, py: Path,
             rep.row("PASS" if rc == 0 else "FAIL", label, "Kraken + TrOCR fetched, hash-checked, load offline" if rc == 0 else f"see {log}")
         elif step == "spoke_script":
             args = [a.replace("{models}", str(mdir)) for a in m.get("args", [])]
-            rc = run([py, m["script"], *args], log, cwd=spoke)
+            rc = run([py, HERE / "hf_spoke_run.py", m["script"], *args], log, cwd=spoke)
             exp = m.get("expect_abs", "").replace("{models}", str(mdir)) or (str(spoke / m["expect"]) if m.get("expect") else "")
             ok = rc == 0 and (not exp or Path(exp).is_file())
             if not ok:
@@ -2169,6 +2185,8 @@ def scratch_env(root: Path, environ: dict | None = None, make: bool = True) -> d
             done[k] = str(v)
             if make:
                 v.mkdir(parents=True, exist_ok=True)
+    # huggingface_hub 0.36.2 does not read HF_HUB_DISABLE_SYMLINKS (only the _WARNING one); hf_spoke_run.py is what
+    # closes its first-use race, for this volume and for a standard Windows account.
     # exFAT/FAT cannot make symlinks. huggingface_hub probes for that on first use and falls back to plain copies, but
     # the first model download raced that probe on E: and died with [WinError 1] (IN-11 v6c, FormFieldLens). Say it up
     # front: the cache then holds plain files in snapshots/, which the readers load the same way. Process-only.
