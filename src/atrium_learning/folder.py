@@ -53,10 +53,10 @@ AIM_LABELS = {
     "readers-print": ("Printed-text readers", "Examples for the readers of printed pages."),
     "handwriting": ("Handwriting readers", "Examples for the handwriting readers."),
     "formulas-tables": ("Formulas and tables", "Examples for reading formulas and tables."),
-    "obsidian": ("Obsidian", "Examples for Obsidian, the patient-results side."),
+    "obsidian": ("Obsidian", "De-identified copies you approved, from Obsidian (which removes identifiers); the only folder an AI connector may read."),
     "obsidian-wording": ("Obsidian wording", "Wording examples for Obsidian."),
     "sequoia": ("Sequoia", "Examples for Sequoia, the scoring engine."),
-    "locutus": ("Locutus", "Examples for Locutus."),
+    "locutus": ("Locutus", "Examples for Locutus, which turns every human ruling into reusable patterns."),
     "conclave-voting": ("Conclave voting", "Examples for the Lens voting."),
     "install-health": ("Install health", "Examples for the install health checks."),
 }
