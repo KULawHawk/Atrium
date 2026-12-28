@@ -45,7 +45,7 @@ def env(tmp_path_factory) -> Path:
 
 
 def _run(tmp_path: Path, env: Path, app: dict[str, str], *, part: str = "p", deps: str = "obsidian>=0.1",
-         pairs: list[str] | None = None, vendor: dict[str, str] | None = None):
+         pairs: list[str] | None = None, vendor: dict[str, str] | None = None, lock: list[str] | None = None):
     """A repo with one app distribution and the vendored copy, installed by a .pth, then probe() on it."""
     m = _mod()
     files = {"__init__.py": "", "egress.py": "import json\n", "detect.py": "",
@@ -65,11 +65,15 @@ def _run(tmp_path: Path, env: Path, app: dict[str, str], *, part: str = "p", dep
     (site / "d118.pth").write_text(f"{repo / 'conclave_app' / 'src'}\n{repo / 'conclave_vendor_obsidian' / 'src'}\n")
     if pairs is not None:
         m.VENDORED_SKIPS["pairs"] = {part: pairs}
+    if lock is not None:  # a scratch lock list; otherwise the part's real one under tools/nestegg/locks
+        (tmp_path / "locks" / "lists").mkdir(parents=True)
+        (tmp_path / "locks" / "lists" / f"{part}_py3.13.txt").write_text("".join(f"{x}\n" for x in lock))
+        m.LOCKS = tmp_path / "locks"
     rows: list[tuple[str, str, str]] = []
     rep = m.Report()
     keep = rep.row
     rep.row = lambda s, w, d: (rows.append((s, w, d)), keep(s, w, d))[1]
-    m.probe(rep, {"name": part, "roots": ["conclave_app"]}, repo, py, set(), tmp_path / "log")
+    m.probe(rep, {"name": part, "roots": ["conclave_app"], "python": "3.13"}, repo, py, set(), tmp_path / "log")
     return rows
 
 
@@ -81,11 +85,12 @@ LISTED = ["obsidian.vault", "obsidian.share"]
 
 
 def test_unreached_listed_modules_are_left_out_and_named(tmp_path: Path, env: Path) -> None:
-    rows = _run(tmp_path, env, {"a.py": "from obsidian import egress\n"}, pairs=LISTED)
+    rows = _run(tmp_path, env, {"a.py": "from obsidian import egress\n"}, pairs=LISTED, lock=["jsonschema==1"],
+                vendor={"vault.py": "import pykeepass\n"})
     assert not _fails(rows) and any(s == "PASS" for s, _, _ in rows)
     left = [d.split(":")[0] for s, w, d in rows if s == "INFO" and w == "p not probed"]
     assert left == ["obsidian.share", "obsidian.vault"]
-    assert ("INFO", "p outside packages not checked", ABSENT) in rows
+    assert ("INFO", "p outside packages not checked", "pykeepass") in rows
 
 
 def test_an_unlisted_module_is_probed(tmp_path: Path, env: Path) -> None:
@@ -148,3 +153,28 @@ def test_workbench_share_after_conclave_3951_still_fails(tmp_path: Path, env: Pa
     after = _run(tmp_path / "after", env, {"dantes_share.py": code}, part="workbench", vendor=vendor)
     failed = _fails(after)
     assert all(f"obsidian.{x}" in failed for x in ("share", "vault", "detect"))
+
+
+@pytest.mark.parametrize("part, name, module", [
+    ("reviewconsole", "pdfminer", "routes"),
+    ("observatory_triage", "pdfminer", "routes"),
+    ("contracts", "spacy", "detect"),
+], ids=["reviewconsole-pdfminer", "observatory_triage-pdfminer", "contracts-spacy"])
+def test_a_package_the_parts_lock_list_installs_still_fails_when_absent(tmp_path: Path, env: Path, part, name, module) -> None:
+    """The module stays unprobed, but the part's real lock list installs the package, so its import is still checked."""
+    rows = _run(tmp_path, env, {}, part=part, pairs=[f"obsidian.{module}"],
+                vendor={f"{module}.py": f"def f():\n    import {name}\n"})
+    assert ("INFO", f"{part} not probed") in [(s, w) for s, w, _ in rows]
+    assert f"{part} import: {name}: ModuleNotFoundError" in _fails(rows)
+
+
+def test_a_package_the_lock_list_does_not_install_is_left_out(tmp_path: Path, env: Path) -> None:
+    rows = _run(tmp_path, env, {}, pairs=["obsidian.routes"], lock=["jsonschema==1"],
+                vendor={"routes.py": "def f():\n    import pdfminer\n"})
+    assert ("INFO", "p outside packages not checked", "pdfminer") in rows and "pdfminer" not in _fails(rows)
+
+
+def test_without_a_lock_list_or_a_known_name_the_package_stays_checked(tmp_path: Path) -> None:
+    m = _mod()
+    assert m.installed_by_list({"name": "no_such_part", "python": "3.13"}, ["pdfminer"]) == ["pdfminer"]
+    assert m.installed_by_list({"name": "reviewconsole", "python": "3.13"}, ["a_new_name", "pikepdf"]) == ["a_new_name"]

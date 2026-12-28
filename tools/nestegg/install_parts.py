@@ -1158,6 +1158,19 @@ def torch_free_proof(rep: Report, part: dict, py: Path) -> bool:
     return True
 
 
+# import name -> pinned distribution, for the outside names the vendored modules use; a name not here stays probed
+IMPORT_DIST = {"PIL": "pillow", "argon2": "argon2-cffi", "cryptography": "cryptography", "en_core_web_sm": "en-core-web-sm",
+               "pdfminer": "pdfminer-six", "pikepdf": "pikepdf", "py7zr": "py7zr", "pykeepass": "pykeepass",
+               "pymupdf": "pymupdf", "pytesseract": "pytesseract", "spacy": "spacy"}
+
+
+def installed_by_list(part: dict, mods: list[str]) -> list[str]:
+    """Of the outside names the skips would drop, those this part's own lock list installs (or that cannot be told):
+    they stay probed, so leaving a module unprobed never loses the check of a package the part really installs."""
+    pins = read_list(LOCKS / "lists" / f"{part['name']}_py{part.get('python')}.txt")
+    return [m for m in mods if pins is None or m not in IMPORT_DIST or _norm(IMPORT_DIST[m]) in pins]
+
+
 def vendored_extras(dirs: list[Path], args: list[str]) -> set[str]:
     """Extras of the vendored obsidian this part installs: on its own pip argument, or asked for by a distribution."""
     got: set[str] = set()
@@ -1270,6 +1283,11 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
     pkgs, third = scan_imports(dirs, set(local), tuple(skip), (*not_reached, *skipped))
     if skipped:
         dropped = sorted(set(scan_imports(dirs, set(local), tuple(skip), tuple(not_reached))[1]) - set(third))
+        kept = installed_by_list(part, dropped)
+        if kept:
+            third = sorted([*third, *kept])
+            dropped = [m for m in dropped if m not in kept]
+            rep.row("INFO", f"{part['name']} outside packages still checked", f"its lock list installs: {', '.join(kept)}")
         rep.row("INFO", f"{part['name']} outside packages not checked", ", ".join(dropped) or "none")
     ignore = {**PROBE_CFG.get("ignore", {}), **part.get("probe_ignore", {})}
     glob_ign = PROBE_CFG.get("ignore", {})
