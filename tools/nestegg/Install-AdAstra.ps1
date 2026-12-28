@@ -60,7 +60,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
     }
     Write-Host "PowerShell $($PSVersionTable.PSVersion) is not pwsh 7; relaunching once in $Pwsh7"
     $env:ADASTRA_PWSH_RELAUNCHED = '1'
-    & $Pwsh7 @fwd
+    try { & $Pwsh7 @fwd } catch { Write-Host "NESTEGG-INSTALL: FAIL - $Pwsh7 could not be started: $($_.Exception.Message); nothing was done."; exit 1 }
     exit $LASTEXITCODE
 }
 # Done and the result-file writer come before anything that can fail (R3b N1 on #208): the trap below is hoisted to
