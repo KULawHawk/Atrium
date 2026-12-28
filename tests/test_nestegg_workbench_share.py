@@ -123,3 +123,22 @@ def test_the_load_is_part_of_the_build_and_only_for_parts_that_ask(tmp_path: Pat
     src = (NESTEGG / "install_parts.py").read_text(encoding="utf-8")
     body = src[src.index("def _build_env("):]
     assert body.index("model_wheels_before_check(") < body.index("if not share_load(rep, part, py):\n        return False")
+
+
+def test_the_reportlab_probe_row_is_answered_by_installing_it(tmp_path: Path) -> None:
+    """The probe reads the vendored locutus tools scripts, which import reportlab: the part locks and loads it."""
+    m = _mod()
+    tools = tmp_path / "conclave_vendor_locutus" / "tools"
+    tools.mkdir(parents=True)
+    (tools / "split_probe_run.py").write_text("from reportlab.pdfgen import canvas\n", encoding="utf-8")
+    _, third = m.scan_imports([tools.parent], set())
+    assert "reportlab" in third  # the probe does ask for it
+    wb = BY["workbench"]
+    assert "reportlab.pdfgen.canvas" in wb["must_import"]
+    assert "reportlab" not in {**PARTS["probe"]["ignore"], **wb.get("probe_ignore", {})}
+    for lst in ("workbench_py3.13.txt", "_test_env_workbench_py3.13.txt"):
+        pins = m.read_list(m.LOCKS / "lists" / lst)
+        assert pins["reportlab"] == m.read_list(m.LOCKS / "lists" / "locutus_py3.13.txt")["reportlab"], lst
+    for win, plat in ((True, None), (False, "linux_x86_64"), (False, "linux_aarch64")):
+        _, probs = m.lock_reqs({"reportlab": pins["reportlab"]}, PARTS, win, m.load_sums(win, plat), plat)
+        assert probs == [], (win, plat)
