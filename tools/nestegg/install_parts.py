@@ -1168,6 +1168,8 @@ def installed_by_list(part: dict, mods: list[str]) -> list[str]:
     """Of the outside names the skips would drop, those this part's own lock list installs (or that cannot be told):
     they stay probed, so leaving a module unprobed never loses the check of a package the part really installs."""
     pins = read_list(LOCKS / "lists" / f"{part['name']}_py{part.get('python')}.txt")
+    if pins is not None and any(m.get("step") == "spacy_model" for m in part.get("models", [])):
+        pins["en-core-web-sm"] = "installed by the part's spacy_model step"
     return [m for m in mods if pins is None or m not in IMPORT_DIST or _norm(IMPORT_DIST[m]) in pins]
 
 
@@ -1182,9 +1184,9 @@ def vendored_extras(dirs: list[Path], args: list[str]) -> set[str]:
         for e in picked.get(d.name, set()):
             reqs += proj.get("optional-dependencies", {}).get(e, [])
         for q in reqs:
-            hit = re.match(r"\s*obsidian\s*\[([^\]]*)\]", q)
+            hit = re.match(r"\s*obsidian\s*\[([^\]]*)\]", q, re.I)
             if hit:
-                got |= {x.strip() for x in hit.group(1).split(",")}
+                got |= {x.strip().lower() for x in hit.group(1).split(",")}
     return got - {""}
 
 
@@ -1196,6 +1198,8 @@ def vendored_reached(dirs: list[Path], start: set[str]) -> dict[str, str]:
     mods = {} if src is None else {_modname(f, src, src): f for f in src.rglob("*.py")}
     if not mods:
         raise ValueError(f"no modules found in {VENDORED}")
+    for f in mods.values():  # every vendored module, reached or not: one that cannot be parsed FAILs
+        ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
 
     def refs(f: Path, base: Path):
         me = _modname(f, base, base).split(".")
@@ -1254,7 +1258,10 @@ def vendored_skips(rep: Report, part: dict, repo: Path, dirs: list[Path]) -> dic
         return {}
     out = {}
     for m in listed:
-        if m in start:
+        if any((d / "src" / Path(*m.split("."))).is_dir() for d in dirs if d.name == VENDORED):
+            # a skip also covers every name below it, and a pair names one module only
+            rep.row("INFO", f"{name} probed", f"{m}: it is now a package, so the listed pair no longer covers it")
+        elif m in start:
             rep.row("INFO", f"{name} probed", f"{m}: this part installs its extra")
         elif m in reached:
             rep.row("INFO", f"{name} probed", f"{m}: reached from {reached[m]}")

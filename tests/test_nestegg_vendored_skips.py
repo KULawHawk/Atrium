@@ -178,3 +178,40 @@ def test_without_a_lock_list_or_a_known_name_the_package_stays_checked(tmp_path:
     m = _mod()
     assert m.installed_by_list({"name": "no_such_part", "python": "3.13"}, ["pdfminer"]) == ["pdfminer"]
     assert m.installed_by_list({"name": "reviewconsole", "python": "3.13"}, ["a_new_name", "pikepdf"]) == ["a_new_name"]
+
+
+def test_an_unparsable_unreached_vendored_module_fails_and_probes_everything(tmp_path: Path, env: Path) -> None:
+    rows = _run(tmp_path, env, {"a.py": "from obsidian import egress\n"}, pairs=LISTED,
+                vendor={"never_imported.py": "def (:\n"})
+    assert "p skip check" in _fails(rows) and "never_imported" in _fails(rows) and "obsidian.vault" in _fails(rows)
+
+
+def test_the_share_extra_covers_every_listed_share_module() -> None:
+    m = _mod()
+    assert {f"obsidian.{x}" for x in _SHARE + ["versions"]} <= set(m.VENDORED_SKIPS["extra_modules"]["share"])
+
+
+def test_a_module_imported_by_an_installed_extras_module_is_probed(tmp_path: Path, env: Path) -> None:
+    rows = _run(tmp_path, env, {}, deps="obsidian[sealed]>=0.1", pairs=["obsidian.vault"],
+                vendor={"unlock.py": "from obsidian import vault\n"})
+    assert "obsidian.vault" in _fails(rows)
+
+
+def test_a_listed_module_that_became_a_package_is_probed(tmp_path: Path, env: Path) -> None:
+    rows = _run(tmp_path, env, {}, pairs=["obsidian.routes"],
+                vendor={"routes/__init__.py": "", "routes/new.py": f"import {ABSENT}\n"})
+    assert "obsidian.routes.new" in _fails(rows)
+
+
+def test_an_extra_is_read_whatever_its_letter_case(tmp_path: Path) -> None:
+    d = tmp_path / "conclave_app"
+    d.mkdir()
+    (d / "pyproject.toml").write_text('[project]\nname = "a"\ndependencies = ["Obsidian[Share]>=0.1"]\n')
+    assert _mod().vendored_extras([d], ["-e", str(d)]) == {"share"}
+
+
+def test_the_spacy_model_step_counts_as_installing_the_model() -> None:
+    m = _mod()
+    part = {"name": "reviewconsole", "python": "3.13"}
+    assert m.installed_by_list(part, ["en_core_web_sm"]) == []
+    assert m.installed_by_list({**part, "models": [{"step": "spacy_model"}]}, ["en_core_web_sm"]) == ["en_core_web_sm"]
