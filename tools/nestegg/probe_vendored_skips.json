@@ -1,0 +1,30 @@
+{
+ "about": "Decision 118: the (part, vendored obsidian module) pairs the import probe may leave unprobed, and only while nothing the part installs imports the module (install_parts.vendored_skips can only take a pair away). Any other pair is a new decision; the list is pinned by tests/test_nestegg_vendored_skips.py.",
+ "extra_modules": {
+  "share": ["obsidian.age", "obsidian.burnin", "obsidian.checklist", "obsidian.dantes", "obsidian.detect", "obsidian.inplace", "obsidian.leakcheck", "obsidian.original", "obsidian.passwords", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions"],
+  "sealed": ["obsidian.factors", "obsidian.hello", "obsidian.kdf", "obsidian.sealed_runs", "obsidian.store", "obsidian.unlock"]
+ },
+ "pairs": {
+  "ColPaliVerify": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions", "obsidian.kdf", "obsidian.store", "obsidian.unlock", "obsidian.sealed_runs"],
+  "HtrHosted": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions", "obsidian.kdf", "obsidian.store", "obsidian.unlock", "obsidian.sealed_runs"],
+  "Adjudicator": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions", "obsidian.kdf", "obsidian.store", "obsidian.unlock", "obsidian.sealed_runs"],
+  "VisionClaude": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions", "obsidian.kdf", "obsidian.store", "obsidian.unlock", "obsidian.sealed_runs"],
+  "harness_adapters": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions"],
+  "apexbridge": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions"],
+  "workbench": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault"],
+  "reviewconsole": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions"],
+  "votingengine": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions", "obsidian.kdf", "obsidian.store", "obsidian.unlock", "obsidian.sealed_runs"],
+  "documentprofiler": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions", "obsidian.kdf", "obsidian.store", "obsidian.unlock", "obsidian.sealed_runs"],
+  "observatory": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions"],
+  "claimclassifier": ["obsidian.detect"],
+  "contracts": ["obsidian.detect"],
+  "e2e_regression": ["obsidian.detect"],
+  "positional_match": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions", "obsidian.kdf", "obsidian.store", "obsidian.unlock", "obsidian.sealed_runs"],
+  "htr_calibration": ["obsidian.detect"],
+  "stage1_triage": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions"],
+  "observatory_triage": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions"],
+  "vendor_obsidian": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions"],
+  "sequoia_bridge": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions"],
+  "launcher": ["obsidian.burnin", "obsidian.detect", "obsidian.original", "obsidian.protect", "obsidian.routes", "obsidian.share", "obsidian.text", "obsidian.vault", "obsidian.versions"]
+ }
+}

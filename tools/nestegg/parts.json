@@ -22,11 +22,7 @@
       "about": "modules of vendored libraries that no shipped code reaches, and outside names never imported on the Pythons we install; each entry prints as INFO 'not probed' with its reason",
       "not_reached": {
           "locutus.forge": "no shipped Conclave code imports it: the package thread imported 28 shipped entry modules (rulings, Bridge, Console, Workbench, Observatory, profiler, locutus tags/atlas/packs/planner/firewall, obsidian.egress) in the built environment, all OK (11/22); needs numpy/pytesseract",
-          "locutus.observatory.coupling_corpus": "no shipped Conclave code imports it: the package thread imported 28 shipped entry modules (rulings, Bridge, Console, Workbench, Observatory, profiler, locutus tags/atlas/packs/planner/firewall, obsidian.egress) in the built environment, all OK (11/22); needs reportlab/pikepdf",
-          "obsidian.kdf": "no shipped Conclave code imports it: the package thread imported 28 shipped entry modules (rulings, Bridge, Console, Workbench, Observatory, profiler, locutus tags/atlas/packs/planner/firewall, obsidian.egress) in the built environment, all OK (11/22); needs argon2",
-          "obsidian.store": "no shipped Conclave code imports it: the package thread imported 28 shipped entry modules (rulings, Bridge, Console, Workbench, Observatory, profiler, locutus tags/atlas/packs/planner/firewall, obsidian.egress) in the built environment, all OK (11/22); needs argon2",
-          "obsidian.unlock": "no shipped Conclave code imports it: the package thread imported 28 shipped entry modules (rulings, Bridge, Console, Workbench, Observatory, profiler, locutus tags/atlas/packs/planner/firewall, obsidian.egress) in the built environment, all OK (11/22); needs argon2",
-          "obsidian.sealed_runs": "no shipped Conclave code imports it: the package thread imported 28 shipped entry modules (rulings, Bridge, Console, Workbench, Observatory, profiler, locutus tags/atlas/packs/planner/firewall, obsidian.egress) in the built environment, all OK (11/22); needs argon2"
+          "locutus.observatory.coupling_corpus": "no shipped Conclave code imports it: the package thread imported 28 shipped entry modules (rulings, Bridge, Console, Workbench, Observatory, profiler, locutus tags/atlas/packs/planner/firewall, obsidian.egress) in the built environment, all OK (11/22); needs reportlab/pikepdf"
       },
       "ignore": {
           "tomli": "imported only when Python < 3.11 (conclave_classifier/patterns.py:22); every part runs 3.12 or 3.13"

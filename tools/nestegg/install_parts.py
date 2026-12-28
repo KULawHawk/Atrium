@@ -49,6 +49,9 @@ PROBE_CFG: dict = {}  # parts.json "probe": modules no shipped code reaches, and
 _pap = importlib.util.spec_from_file_location("nestegg_probe_absent_proof", HERE / "probe_absent_proof.py")
 pap = importlib.util.module_from_spec(_pap)  # the proofs for Decision 117 A (probe_absent_pairs.json)
 _pap.loader.exec_module(pap)
+VENDORED = "conclave_vendor_obsidian"
+# Decision 118: the named (part, vendored module) pairs the probe may leave unprobed
+VENDORED_SKIPS: dict = json.loads((HERE / "probe_vendored_skips.json").read_text(encoding="utf-8"))
 WIN = os.name == "nt"
 STD = set(sys.stdlib_module_names)
 
@@ -1155,6 +1158,98 @@ def torch_free_proof(rep: Report, part: dict, py: Path) -> bool:
     return True
 
 
+def vendored_extras(dirs: list[Path], args: list[str]) -> set[str]:
+    """Extras of the vendored obsidian this part installs: on its own pip argument, or asked for by a distribution."""
+    got: set[str] = set()
+    picked = {Path(a.split("[")[0]).name: set(a.partition("[")[2].rstrip("]").split(",")) for a in args if a != "-e"}
+    got |= picked.get(VENDORED, set())
+    for d in (d for d in dirs if (d / "pyproject.toml").is_file()):
+        proj = tomllib.loads((d / "pyproject.toml").read_text(encoding="utf-8")).get("project", {})
+        reqs = list(proj.get("dependencies", []))
+        for e in picked.get(d.name, set()):
+            reqs += proj.get("optional-dependencies", {}).get(e, [])
+        for q in reqs:
+            hit = re.match(r"\s*obsidian\s*\[([^\]]*)\]", q)
+            if hit:
+                got |= {x.strip() for x in hit.group(1).split(",")}
+    return got - {""}
+
+
+def vendored_reached(dirs: list[Path], start: set[str]) -> dict[str, str]:
+    """{vendored module: where it is first reached from}: the part's own non-test code, plus `start` (modules of an
+    installed extra), then the vendored modules' own imports. Lazy and relative imports and parent packages count, and so
+    does a string that names a vendored module. Raises when it cannot read what it must; the caller then skips nothing."""
+    src = next((d / "src" for d in dirs if d.name == VENDORED), None)
+    mods = {} if src is None else {_modname(f, src, src): f for f in src.rglob("*.py")}
+    if not mods:
+        raise ValueError(f"no modules found in {VENDORED}")
+
+    def refs(f: Path, base: Path):
+        me = _modname(f, base, base).split(".")
+        pkg = me if f.name == "__init__.py" else me[:-1]
+        for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            names = []
+            if isinstance(n, ast.Import):
+                names = [a.name for a in n.names]
+            elif isinstance(n, ast.ImportFrom):
+                top = pkg[: len(pkg) - n.level + 1] if n.level else []
+                mod = ".".join(top + ([n.module] if n.module else []))
+                names = [mod] + [f"{mod}.{a.name}" for a in n.names]
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in mods and "." in n.value:
+                names = [n.value]
+            for name in names:
+                parts = name.split(".")
+                for i in range(1, len(parts) + 1):
+                    if ".".join(parts[:i]) in mods:
+                        yield ".".join(parts[:i]), getattr(n, "lineno", 0)
+
+    todo = [(m, "an installed extra") for m in sorted(start) if m in mods]
+    for d in (d for d in dirs if d.name != VENDORED):
+        base = d / "src" if (d / "src").is_dir() else d
+        for f in d.rglob("*.py"):
+            r = f.relative_to(d).parts
+            if any(p in ("tests", "test", "docs") or p.startswith(".") for p in r) or f.name.startswith("test_") \
+                    or f.name == "conftest.py" or "test_support" in f.name:
+                continue
+            root = base if f.is_relative_to(base) else d
+            todo += [(m, f"{d.name}/{f.relative_to(d).as_posix()}:{ln}") for m, ln in refs(f, root)]
+    seen: dict[str, str] = {}
+    while todo:
+        m, via = todo.pop(0)
+        if m not in seen:
+            seen[m] = via
+            todo += [(n, f"{m}:{ln}") for n, ln in refs(mods[m], src)]
+    return seen
+
+
+def vendored_skips(rep: Report, part: dict, repo: Path, dirs: list[Path]) -> dict[str, str]:
+    """The listed pairs of this part that stay unprobed here. The walk only takes pairs away; it never adds one."""
+    name = part["name"]
+    listed = VENDORED_SKIPS["pairs"].get(name, [])
+    if not listed:
+        return {}
+    if not any(d.name == VENDORED for d in dirs):  # nothing vendored here: nothing is left out of the probe
+        rep.row("INFO", f"{name} skip list", f"{VENDORED} is not part of this install, so nothing is left unprobed")
+        return {}
+    try:
+        extras = vendored_extras(dirs, closure(repo, part["roots"]))
+        start = {m for e in extras for m in VENDORED_SKIPS["extra_modules"].get(e, [])}
+        reached = vendored_reached(dirs, start)
+    except Exception as e:  # anything the walk cannot settle: probe everything and say so
+        rep.row("FAIL", f"{name} skip check", f"could not check the unprobed list, so everything is probed: "
+                f"{type(e).__name__}: {e}"[:300])
+        return {}
+    out = {}
+    for m in listed:
+        if m in start:
+            rep.row("INFO", f"{name} probed", f"{m}: this part installs its extra")
+        elif m in reached:
+            rep.row("INFO", f"{name} probed", f"{m}: reached from {reached[m]}")
+        else:
+            out[m] = "listed (Decision 118) and nothing this part installs imports it"
+    return out
+
+
 def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: Path) -> None:
     # every in-repo distribution the part installs is probed, not only its roots: code a root pulls in
     # (e.g. the Bridge inside the launcher) runs in this environment too
@@ -1169,7 +1264,13 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
     for mod, why in sorted(not_reached.items()):
         if any((d / "src" / mod.split(".")[0]).is_dir() or (d / mod.split(".")[0]).is_dir() for d in dirs):
             rep.row("INFO", f"{part['name']} not probed", f"{mod}: {why}")
-    pkgs, third = scan_imports(dirs, set(local), tuple(skip), tuple(not_reached))
+    skipped = {} if part["roots"][0].startswith(".") else vendored_skips(rep, part, repo, dirs)
+    for mod, why in sorted(skipped.items()):
+        rep.row("INFO", f"{part['name']} not probed", f"{mod}: {why}")
+    pkgs, third = scan_imports(dirs, set(local), tuple(skip), (*not_reached, *skipped))
+    if skipped:
+        dropped = sorted(set(scan_imports(dirs, set(local), tuple(skip), tuple(not_reached))[1]) - set(third))
+        rep.row("INFO", f"{part['name']} outside packages not checked", ", ".join(dropped) or "none")
     ignore = {**PROBE_CFG.get("ignore", {}), **part.get("probe_ignore", {})}
     glob_ign = PROBE_CFG.get("ignore", {})
     for mod, why in sorted(ignore.items()):
@@ -1182,7 +1283,7 @@ def probe(rep: Report, part: dict, repo: Path, py: Path, local: set[str], log: P
     third = [t for t in third if t not in hold]
     for mod, why in sorted(hold.items()):
         rep.row("HOLD", f"{part['name']} {mod}", why)
-    r = subprocess.run([py, "-I", "-c", PROBE, ",".join(pkgs), ",".join(third), ",".join(sorted(not_reached))],
+    r = subprocess.run([py, "-I", "-c", PROBE, ",".join(pkgs), ",".join(third), ",".join(sorted({*not_reached, *skipped}))],
                        env=local_env(), capture_output=True, text=True)
     try:
         bad = json.loads(r.stdout.strip().splitlines()[-1])
