@@ -885,6 +885,8 @@ def _build_env(rep: Report, part: dict, src: Path, envs: Path, env: Path, log: P
         if r.returncode:
             rep.row("FAIL", f"{name} import", f"{mod} does not import: {(r.stderr or '').strip().splitlines()[-1:]}")
             return False
+    if not share_load(rep, part, py):
+        return False
     try:  # how an installed program finds the install root (learning folders etc.): <env>/adastra.json, read-only for it
         env.mkdir(parents=True, exist_ok=True)
         (env / "adastra.json").write_text(json.dumps({"install_root": str(INSTALL_ROOT.get("root") or envs.parent),
@@ -1128,6 +1130,50 @@ print(json.dumps(out))
 
 OLD_TORCH_IGNORE = {"OcrTesseract", "OcrPaddle", "PdfText", "votingengine"}  # the 11/22 torch ignores, left as they
 # were: these four stay UNPROVEN (no torch_free_entry yet); every other part that ignores torch must carry an entry
+
+
+# The Workbench's in-app Share (Conclave #3951) loads Obsidian's share engine lazily, on the first click, so a
+# missing package would only show then. This loads all of it at install time, in the part's own environment:
+# the engine entry, every outside package it reaches (some only inside functions), and the pinned name model.
+SHARE_LOAD = r'''
+import importlib, json, sys
+from pathlib import Path
+out = {}
+try:
+    mod, obj = sys.argv[1].split(":")
+    getattr(importlib.import_module(mod), obj)
+    for name in ("obsidian.dantes", "obsidian.vault", "pikepdf", "pymupdf", "PIL.Image", "pdfminer.high_level",
+                 "pykeepass", "py7zr", "pytesseract", "cryptography", "argon2", "spacy", "en_core_web_sm"):
+        importlib.import_module(name)
+    import en_core_web_sm
+    from obsidian.detect import NER_MODEL, PINNED_MODELS, Ner
+    ner = Ner.load(Path(en_core_web_sm.__file__).parent / NER_MODEL, PINNED_MODELS[NER_MODEL])
+    if ner is None:
+        raise RuntimeError("the name model en_core_web_sm did not load (missing, or not the pinned content)")
+    list(ner.entities("Jane Smith visited Boston."))
+except Exception as exc:
+    out["error"] = f"{type(exc).__name__}: {exc}"
+print(json.dumps(out))
+'''
+
+
+def share_load(rep: Report, part: dict, py: Path) -> bool:
+    """A part that names "share_load" (module:object) must load the whole share engine here, or FAIL by name."""
+    entry = part.get("share_load")
+    if not entry:
+        return True
+    label = f"{part['name']} share engine load"
+    r = subprocess.run([py, "-I", "-c", SHARE_LOAD, entry], env=local_env(), capture_output=True, text=True)
+    try:
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        rep.row("FAIL", label, f"the load did not finish: {(r.stderr or r.stdout)[-200:]}")
+        return False
+    if r.returncode or got.get("error"):
+        rep.row("FAIL", label, f"{entry}: {got.get('error') or f'exit {r.returncode}'}")
+        return False
+    rep.row("PASS", label, f"{entry} and its packages import, and the pinned name model loads")
+    return True
 
 
 def torch_free_proof(rep: Report, part: dict, py: Path) -> bool:
