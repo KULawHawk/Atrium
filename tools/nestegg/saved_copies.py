@@ -20,6 +20,7 @@ location is skipped with a row saying so, and the next location is tried.
   python -I saved_copies.py pull --to <home-folder> [--only sha,...]          (home copy from the release)
   python -I saved_copies.py fetch <sha256> <dest> --name N [--bytes B] [--root R]  (one file, saved copies only)
   python -I saved_copies.py held <folder> [...]                              (GB held, linked bytes once)
+  python -I saved_copies.py reusable <install_root>                          (model files already in place, by hash)
 Last line of check/pull: SAVED-COPIES: PASS n | FAIL n. Of fetch: SAVED-COPY: PASS <from where> | FAIL
 """
 
@@ -482,24 +483,26 @@ def _fetch_any(sha: str, size: int | None, name: str, dest: Path, cfg: dict, ins
             if not origin_url:
                 say(f"SKIP  {name:<28} {label}: no original address recorded")
                 continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = _unique(dest, "download")
-            try:
-                _download(origin_url, tmp, say)
-                got = sha256_file(tmp)
-                why = None if got == sha and size in (None, tmp.stat().st_size) else f"{CHANGED}original site sent sha256 {got}"
-                if why is None:
-                    _into_place(tmp, dest)
-                    _home_link(home_folder(cfg, install_root), sha, dest, {"name": name, "bytes": dest.stat().st_size}, say, name)
-            except VerifierMissing as exc:
-                why = f"{VERIFIER_MISSING}{exc}; nothing was downloaded, and checking stays on"
-            except OSError as exc:
-                why = f"download failed: {exc}"
-                if isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError):
-                    why = (f"{TLS_REFUSED}host {getattr(exc, 'tls_host', None) or urllib.parse.urlsplit(origin_url).hostname} "
-                           f"({getattr(exc, 'reason', exc)}); nothing was downloaded, and checking stays on")
-            if why is not None and tmp.exists():
-                why += f" (the downloaded file is left at {tmp}; nothing deleted)"
+            why = _disk_short(dest.parent, size) if size else None  # a known size: never start what cannot fit
+            if why is None:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = _unique(dest, "download")
+                try:
+                    _download(origin_url, tmp, say)
+                    got = sha256_file(tmp)
+                    why = None if got == sha and size in (None, tmp.stat().st_size) else f"{CHANGED}original site sent sha256 {got}"
+                    if why is None:
+                        _into_place(tmp, dest)
+                        _home_link(home_folder(cfg, install_root), sha, dest, {"name": name, "bytes": dest.stat().st_size}, say, name)
+                except VerifierMissing as exc:
+                    why = f"{VERIFIER_MISSING}{exc}; nothing was downloaded, and checking stays on"
+                except OSError as exc:
+                    why = f"download failed: {exc}"
+                    if isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError):
+                        why = (f"{TLS_REFUSED}host {getattr(exc, 'tls_host', None) or urllib.parse.urlsplit(origin_url).hostname} "
+                               f"({getattr(exc, 'reason', exc)}); nothing was downloaded, and checking stays on")
+                if why is not None and tmp.exists():
+                    why += f" (the downloaded file is left at {tmp}; nothing deleted)"
         else:
             say(f"FAIL  {name:<28} unknown copy kind {kind!r} in saved_copies.json")
             continue
@@ -705,6 +708,124 @@ def held_bytes(folders: list[Path]) -> int:
     return total
 
 
+# ---- model files already in place (B2): what the two phase-3 sized free-space gates may credit --------------------
+
+def _sibling(stem: str):
+    """A script beside this one, loaded by path (python -I does not put this folder on sys.path)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(f"nestegg_reusable_{stem}", HERE / f"{stem}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def pinned_destinations(install_root: Path) -> list[tuple[Path, str, int]]:
+    """(destination, sha256, bytes) of each pinned model file whose destination is known before anything is built,
+    by the installer's own rules (install_parts._local_target, hf_hub_cache, _lock_conflict). Left out, so never
+    credited: a folder that only a built environment can name (settings_dir, package_dir), a model the installer does
+    not place, a folder with another lock, a reader that is not an installed part, a file without sha256 or size."""
+    ip = _sibling("install_parts")
+    parts = {p["name"] for p in json.loads((HERE / "parts.json").read_text(encoding="utf-8"))["parts"] if p.get("models")}
+    readers = json.loads((HERE / "models_pinned.json").read_text(encoding="utf-8"))["readers"]
+    hub = ip.hf_hub_cache()
+    out: list[tuple[Path, str, int]] = []
+
+    def add(folder: Path, files: dict) -> None:
+        for path, meta in sorted(files.items()):
+            if meta.get("sha256") and meta.get("bytes") is not None:
+                out.append((folder / path, meta["sha256"], meta["bytes"]))
+
+    def snapshot(m: dict) -> Path:
+        return hub / ("models--" + m["repo_id"].replace("/", "--")) / "snapshots" / m["revision"]
+
+    for name, reader in readers.items():
+        if name not in parts:
+            continue
+        for m in reader.get("models", {}).values():
+            if m.get("source") not in ip.PLACEABLE or m.get("not_placed_reason") or m.get("unmeasured_reason") \
+                    or m.get("unused_reason") or m.get("settings_dir") or m.get("package_dir"):
+                continue
+            if m.get("local_dir"):
+                target = ip._local_target(m, install_root / "envs")
+                if ip._lock_conflict(m, target):
+                    continue
+            elif m["source"] == "huggingface":
+                target = snapshot(m)
+            else:
+                continue
+            add(target, m.get("files") or {})
+    if "HtrLens" in parts:
+        htr = json.loads((HERE / "htrlens_models.json").read_text(encoding="utf-8"))
+        add(snapshot(htr["trocr"]), htr["trocr"]["files"])
+        k = htr["kraken"]  # where kraken looks: click.get_app_dir("kraken"), written out (click is not in the host Python)
+        if os.name == "nt":
+            app = Path(os.environ.get("APPDATA") or Path.home()) / "kraken"
+        elif sys.platform == "darwin":
+            app = Path.home() / "Library" / "Application Support" / "kraken"
+        else:
+            app = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kraken"
+        add(app, {k["cache_name"]: k})
+    return out
+
+
+def _device(path: Path) -> int:
+    """The drive (st_dev) of `path`, or of its nearest existing parent."""
+    probe = Path(os.path.abspath(path))
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    return os.stat(probe).st_dev
+
+
+def _hard_links_possible(folder: Path) -> bool:
+    """False when the install drive cannot hold the home copy as a second name (then it is a copy that needs space).
+    On Windows only NTFS counts; a volume that cannot be asked counts as not possible. Nothing is written."""
+    if not _windows():
+        return True
+    import ctypes
+    fs = ctypes.create_unicode_buffer(64)
+    drive = os.path.splitdrive(os.path.abspath(folder))[0] + "\\"
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(drive, None, 0, None, None, None, fs, len(fs))
+    return bool(ok) and fs.value.upper() == "NTFS"
+
+
+def reusable(install_root: Path) -> tuple[int, int]:
+    """(bytes, files): pinned model files already in place OUTSIDE the install folder, on its drive, with the pinned
+    size and sha256 (the test _fetch_any uses for "already present": nothing is written for such a file). Each sha256
+    counts once. 0 for a file that is missing, differs or cannot be read, and for bytes the install folder already
+    has a name for (Held-GB counts those) or a home copy of. Read only. _fetch_any hashes each file again at use."""
+    if not _hard_links_possible(install_root):
+        return 0, 0
+    drive = _device(install_root)
+    root = os.path.normcase(os.path.realpath(install_root))
+    inside: set[tuple[int, int]] = set()
+    for dirpath, _dirs, files in os.walk(install_root):
+        for fn in files:
+            try:
+                st = os.stat(os.path.join(dirpath, fn))
+            except OSError:
+                continue
+            inside.add((st.st_dev, st.st_ino))
+    home = home_folder(load_config(), install_root)
+    counted: set[str] = set()
+    total = 0
+    for dest, sha, size in pinned_destinations(install_root):
+        if sha in counted:
+            continue
+        try:
+            st = os.stat(dest)
+            if not stat.S_ISREG(st.st_mode) or st.st_size != size or st.st_dev != drive:
+                continue
+            if os.path.normcase(os.path.realpath(dest)).startswith(root + os.sep) or (st.st_dev, st.st_ino) in inside:
+                continue
+            if (home / sha).is_file() or sha256_file(dest) != sha:
+                continue
+        except OSError:
+            continue
+        counted.add(sha)
+        total += size
+    return total, len(counted)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -726,7 +847,14 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--root", type=Path, default=Path.home() / "AdAstra")
     h = sub.add_parser("held")  # Install-AdAstra.ps1: GB already held, each set of bytes once
     h.add_argument("folders", type=Path, nargs="+")
+    r = sub.add_parser("reusable")  # the free-space gates: pinned model files already in place, hash-checked
+    r.add_argument("install_root", type=Path)
     a = ap.parse_args(argv)
+    if a.cmd == "reusable":
+        sys.dont_write_bytecode = True  # read only: no __pycache__ beside the kit
+        size, files = reusable(a.install_root)
+        print(f"REUSABLE {size} {files}")
+        return 0
     if a.cmd == "held":
         print(f"{held_bytes([x for x in a.folders if x.is_dir()]) / 1024**3:.1f}")
         return 0
