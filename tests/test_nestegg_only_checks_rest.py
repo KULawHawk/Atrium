@@ -16,6 +16,7 @@ import pytest
 
 NESTEGG = Path(__file__).resolve().parents[1] / "tools" / "nestegg"
 PY = f"{sys.version_info[0]}.{sys.version_info[1]}"
+TOOL_LINES = f"{'7' * 64}  setuptools-1.0.tar.gz\n{'8' * 64}  pytest-1.0.tar.gz\n"  # the kit's build and test tools
 
 
 def _load(name: str, file: str):
@@ -115,7 +116,7 @@ class Rig:
         m, kit = self.ip, self.tmp / "kit"
         locks = kit / "locks"
         (locks / "lists").mkdir(parents=True)
-        for f in ("fetch_code.py", "child_env.py"):
+        for f in ("fetch_code.py", "child_env.py", "saved_copies.py", "saved_copies.json"):
             (kit / f).write_bytes((NESTEGG / f).read_bytes())
         names = {"A": "conclave_lens_a", "B": "conclave_b", "C": "conclave_c", "D": "conclave_d",
                  "harness_adapters": "conclave_lensrunner"}
@@ -126,8 +127,11 @@ class Rig:
             (locks / "lists" / f"{n}_py{PY}.txt").write_text("", encoding="utf-8")
         (locks / "lists" / f"D_side_py{PY}.txt").write_text("somepkg==1.0\n", encoding="utf-8")  # = the spoke's side list
         (locks / "LIST_STATUS.txt").write_text("".join(f"{n}_py{PY}.txt: empty on purpose\n" for n in [*names, "Never"]), encoding="utf-8")
-        for f in ("SHA256SUMS_win_amd64.txt", "SHA256SUMS_linux_x86_64.txt", "SHA256SUMS_linux_aarch64.txt", "SHA256SUMS_sdist.txt"):
-            (locks / f).write_text("", encoding="utf-8")
+        for f in ("SHA256SUMS_win_amd64.txt", "SHA256SUMS_linux_x86_64.txt", "SHA256SUMS_cu124_linux.txt",
+                  "SHA256SUMS_linux_aarch64.txt", "SHA256SUMS_sdist.txt"):
+            (locks / f).write_text(TOOL_LINES if f == "SHA256SUMS_sdist.txt" else "", encoding="utf-8")
+        for stem, pin in (("_build_tools", "setuptools==1.0"), ("_test_tools", "pytest==1.0")):
+            (locks / "lists" / f"{stem}_py{PY}.txt").write_text(pin + "\n", encoding="utf-8")
         monkeypatch.setattr(m, "HERE", kit)
         monkeypatch.setattr(m, "LOCKS", locks)
         monkeypatch.setattr(m, "base_python", lambda v: [sys.executable])
@@ -294,3 +298,206 @@ def test_an_environment_with_no_record_of_what_it_was_built_from_is_a_fail(tmp_p
     for part in ("B", "C"):
         assert "built from a different package list than the new code (unknown vs " in _rows(out, part), out
     assert "check failed 2: B,C" in out
+
+
+def test_a_failed_model_step_records_no_models_so_a_later_check_fails(tmp_path: Path, monkeypatch, capsys) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    rig.parts[0]["models"] = [{"step": "pinned_models"}]
+    rig.write_parts()
+    monkeypatch.setattr(rig.ip, "saved_models", lambda *a, **k: None)
+    monkeypatch.setattr(rig.ip, "models",
+                        lambda rep, part, *a, **k: part.get("models") and rep.row("FAIL", "A model", "download failed"))
+    rig.fetch(1, capsys)
+    rc, out = rig.install(capsys)
+    assert rc == 1 and "download failed" in out, out
+    built = json.loads((rig.envs / "A" / rig.ip.VERIFIED).read_text(encoding="utf-8"))["built_from"]
+    assert "models" not in built and "package list" in built
+    rc, out = rig.install(capsys, "--only", "B")
+    assert rc == 1 and "model pins differ from, or are unknown for" in _rows(out, "A"), out
+    assert "(unknown vs " in _rows(out, "A")
+
+
+def _hashed(rig, capsys) -> Path:
+    """B's list pins one package and A's pins torch, both hashed in the sdist file; everything installed."""
+    locks = rig.tmp / "kit" / "locks"
+    (locks / "lists" / f"B_py{PY}.txt").write_text("own==1.0\n", encoding="utf-8")
+    (locks / "lists" / f"A_py{PY}.txt").write_text("torch==2.6.0\n", encoding="utf-8")
+    sums = locks / "SHA256SUMS_sdist.txt"
+    sums.write_text(f"{'a' * 64}  own-1.0.tar.gz\n{'c' * 64}  torch-2.6.0.tar.gz\n" + TOOL_LINES, encoding="utf-8")
+    rig.fetch(1, capsys)
+    rc, out = rig.install(capsys)
+    assert rc == 0, out
+    rc, out = rig.install(capsys, "--only", "C")
+    assert rc == 0, out
+    return sums
+
+
+def _failed(out: str) -> str:
+    return next(ln for ln in out.splitlines() if ln.startswith("NESTEGG-PARTS-ONLY:")).split("check failed ")[1]
+
+
+def test_an_unrelated_hash_line_passes_and_an_own_pins_changed_hash_fails(tmp_path: Path, monkeypatch, capsys) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    sums = _hashed(rig, capsys)
+    sums.write_text(sums.read_text(encoding="utf-8") + f"{'d' * 64}  unrelated-1.0.tar.gz\n", encoding="utf-8")
+    rc, out = rig.install(capsys, "--only", "C")
+    assert rc == 0 and _failed(out).startswith("0: none"), out
+    sums.write_text(sums.read_text(encoding="utf-8").replace("a" * 64, "e" * 64), encoding="utf-8")
+    rc, out = rig.install(capsys, "--only", "C")
+    assert rc == 1 and "[hash lines]; add it to -Only" in _rows(out, "B"), out
+    assert _failed(out).startswith("1: B;"), out
+
+
+@pytest.mark.parametrize("case", ["missing platform file", "unreadable sdist file", "no line for a pin"])
+def test_hash_lines_that_cannot_be_matched_are_a_fail_never_a_pass(tmp_path: Path, monkeypatch, capsys, case: str) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    sums = _hashed(rig, capsys)
+    everyone = ["A", "B", "D", "harness_adapters"]
+    if case == "missing platform file":
+        own = sums.parent / rig.ip.SUMS_FILES[rig.ip._plat(rig.ip.WIN, None)][-1]
+        own.rename(tmp_path / "away")
+    elif case == "unreadable sdist file":
+        sums.write_bytes(b"\xff\xfe not text\n")
+    else:
+        sums.write_text(f"{'c' * 64}  torch-2.6.0.tar.gz\n" + TOOL_LINES, encoding="utf-8")
+        everyone = ["B"]
+        marker = rig.envs / "B" / rig.ip.VERIFIED                      # a record that itself says "unknown"
+        doc = json.loads(marker.read_text(encoding="utf-8"))
+        doc["built_from"]["hash lines"] = ""
+        marker.write_text(json.dumps(doc), encoding="utf-8")
+    for _ in range(2):  # "unknown" never becomes a match by being asked twice
+        rc, out = rig.install(capsys, "--only", "C")
+        assert rc == 1, out
+        for part in everyone:
+            assert "vs unknown) [hash lines]" in _rows(out, part), (part, out)
+
+
+def test_a_gpu_change_fails_a_torch_part_only(tmp_path: Path, monkeypatch, capsys) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    _hashed(rig, capsys)
+    monkeypatch.setattr(rig.ip, "has_nvidia", lambda: True)
+    rc, out = rig.install(capsys, "--only", "C")
+    assert rc == 1 and "[torch build]; add it to -Only" in _rows(out, "A"), out
+    assert _failed(out).startswith("1: A;"), out
+
+
+@pytest.mark.parametrize("how", ["list", "root dependency", "root extra", "side list", "none"])
+def test_torch_build_is_recorded_only_for_a_part_that_installs_torch(tmp_path: Path, monkeypatch, how: str) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    rig.ip.CFG_LOCK.update(json.loads((tmp_path / "kit" / "parts.json").read_text(encoding="utf-8")))
+    src, part = tmp_path / "clones", dict(rig.parts[2])  # C
+    pp = src / "Conclave" / "conclave_c" / "pyproject.toml"
+    if how == "list":
+        (tmp_path / "kit" / "locks" / "lists" / f"C_py{PY}.txt").write_text("torch==2.6.0\n", encoding="utf-8")
+    elif how == "root dependency":
+        pp.write_text('[project]\nname = "conclave-c"\ndependencies = ["torch>=2"]\n', encoding="utf-8")
+    elif how == "root extra":
+        pp.write_text('[project]\nname = "conclave-c"\n[project.optional-dependencies]\ngpu = ["torch"]\n', encoding="utf-8")
+        part["roots"] = ["conclave_c[gpu]"]
+    elif how == "side list":
+        part["side_env"] = {"name": "s", "python": PY}
+        (tmp_path / "kit" / "locks" / "lists" / f"_s_cli_py{PY}.txt").write_text("torch==2.6.0\n", encoding="utf-8")
+    assert ("torch build" in rig.ip.built_from(part, src)) is (how != "none")
+
+
+def test_a_dry_run_never_labels_a_part_as_checked(tmp_path: Path, monkeypatch, capsys) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    rig.fetch(1, capsys)
+    assert rig.install(capsys)[0] == 0
+    (rig.envs / "B" / rig.ip.VERIFIED).rename(tmp_path / "b-verified")
+    (rig.envs / "B" / "adastra.json").rename(tmp_path / "b-root")            # an unfinished build: never built
+    rc, out = rig.install(capsys, "--only", "C", "--dry-run")
+    line = next(ln for ln in out.splitlines() if ln.startswith("NESTEGG-PARTS-ONLY:"))
+    assert "checked only" not in line and "would check 3: A,D,harness_adapters; check failed 1: B" in line, out
+    assert "rebuilt" not in line and "would rebuild 1: C;" in line, out
+    assert "is a build that did not finish" in _rows(out, "B")
+
+
+def test_an_only_rebuild_of_a_part_with_an_sdist_gets_the_locked_build_tools(tmp_path: Path, monkeypatch, capsys) -> None:
+    real = _load("install_parts_tools", "install_parts.py").build_tool_lines
+    rig = Rig(tmp_path, monkeypatch)
+    m, locks = rig.ip, tmp_path / "kit" / "locks"
+    (locks / "lists" / f"C_py{PY}.txt").write_text("srcpkg==1.0\n", encoding="utf-8")
+    (locks / "lists" / f"_build_tools_py{PY}.txt").write_text("setuptools==1.0\n", encoding="utf-8")
+    (locks / "SHA256SUMS_sdist.txt").write_text(f"{'a' * 64}  srcpkg-1.0.tar.gz\n{'b' * 64}  setuptools-1.0.tar.gz\n"
+                                                f"{'8' * 64}  pytest-1.0.tar.gz\n", encoding="utf-8")
+    monkeypatch.setattr(m, "build_tool_lines", type(real)(real.__code__, vars(m)))  # the real one, not the rig's stub
+    rig.fetch(1, capsys)
+    rc, out = rig.install(capsys)
+    assert rc == 0, out
+    fake, seen = m.run, []
+
+    def run(cmd, log, **k):
+        c = [str(x) for x in cmd]
+        if c[1:4] == ["-m", "pip", "install"]:
+            seen.append((c, Path(c[c.index("-r") + 1]).read_text(encoding="utf-8") if "-r" in c else ""))
+        return fake(cmd, log, **k)
+
+    monkeypatch.setattr(m, "run", run)
+    rc, out = rig.install(capsys, "--only", "C")
+    assert rc == 0, out
+    (_, tools), (listed_cmd, listed), (source, _) = seen
+    assert f"setuptools==1.0 --hash=sha256:{'b' * 64}" in tools and "--require-hashes" in seen[0][0]
+    assert "srcpkg==1.0" in listed and "a" * 64 in listed and "--no-build-isolation" in listed_cmd
+    assert {"--no-index", "--no-build-isolation", "--check-build-dependencies", "-e"} <= set(source)
+    assert "PASS  C build tools" in out and "setuptools 1.0" in out
+
+
+@pytest.mark.parametrize("source,pin,failed", [
+    ("side env", "engpkg-1.0", "1: C;"),
+    ("build tools", "setuptools-1.0", "4: A,B,D,harness_adapters;"),
+    ("test tools", "pytest-1.0", "4: A,B,D,harness_adapters;"),
+])
+def test_a_re_measured_hash_of_any_list_a_part_installs_from_is_a_fail(tmp_path: Path, monkeypatch, capsys,
+                                                                       source: str, pin: str, failed: str) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    locks = tmp_path / "kit" / "locks"
+    sums = locks / "SHA256SUMS_sdist.txt"
+    if source == "side env":  # only C has this side environment; its build and check are not what is under test
+        rig.parts[2]["side_env"] = {"name": "eng", "python": PY}
+        rig.write_parts()
+        (locks / "lists" / f"_eng_cli_py{PY}.txt").write_text("engpkg==1.0\n", encoding="utf-8")
+        sums.write_text(TOOL_LINES + f"{'9' * 64}  engpkg-1.0.tar.gz\n", encoding="utf-8")
+        for name in ("side_envs", "side_checks"):
+            real = getattr(rig.ip, name)
+            monkeypatch.setattr(rig.ip, name, lambda rep, part, *a, real=real: None if part.get("side_env") else real(rep, part, *a))
+    rig.fetch(1, capsys)
+    rc, out = rig.install(capsys)
+    assert rc == 0, out
+    only = "B" if source == "side env" else "C"
+    sums.write_text(sums.read_text(encoding="utf-8") + f"{'d' * 64}  unrelated-1.0.tar.gz\n", encoding="utf-8")
+    rc, out = rig.install(capsys, "--only", only)
+    assert rc == 0 and _failed(out).startswith("0: none"), out
+    lines = sums.read_text(encoding="utf-8").splitlines()
+    assert sum(ln.endswith(f"  {pin}.tar.gz") for ln in lines) == 1
+    sums.write_text("".join(f"{'e' * 64}  {pin}.tar.gz\n" if ln.endswith(f"  {pin}.tar.gz") else ln + "\n" for ln in lines),
+                    encoding="utf-8")
+    rc, out = rig.install(capsys, "--only", only)
+    assert rc == 1 and _failed(out).startswith(failed), out
+    for part in failed.split(": ")[1].rstrip(";").split(","):
+        assert "[hash lines]; add it to -Only" in _rows(out, part), out
+
+
+@pytest.mark.parametrize("gone", ["build tools", "test tools", "side list", "a side pin's line"])
+def test_a_missing_list_or_line_of_any_source_is_unknown(tmp_path: Path, monkeypatch, gone: str) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    rig.ip.CFG_LOCK.update(json.loads((tmp_path / "kit" / "parts.json").read_text(encoding="utf-8")))
+    lists = tmp_path / "kit" / "locks" / "lists"
+    part = {**rig.parts[2], "side_env": {"name": "eng", "python": PY}}
+    (lists / f"_eng_cli_py{PY}.txt").write_text("pytest==1.0\n", encoding="utf-8")
+    repo = tmp_path / "clones" / "Conclave"
+    assert rig.ip.part_hash_lines(part, repo, {})
+    if gone == "a side pin's line":
+        (lists / f"_eng_cli_py{PY}.txt").write_text("nohash==1.0\n", encoding="utf-8")
+    else:
+        name = {"build tools": "_build_tools", "test tools": "_test_tools", "side list": "_eng_cli"}[gone]
+        (lists / f"{name}_py{PY}.txt").rename(tmp_path / "away")
+    assert rig.ip.part_hash_lines(part, repo, {}) is None
+
+
+def test_a_part_with_its_own_test_env_does_not_install_the_test_tools(tmp_path: Path, monkeypatch) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    rig.ip.CFG_LOCK.update(json.loads((tmp_path / "kit" / "parts.json").read_text(encoding="utf-8")))
+    part = {**rig.parts[2], "test_env": {"list": "x.txt", "roots": []}}
+    lines = rig.ip.part_hash_lines(part, tmp_path / "clones" / "Conclave", {})
+    assert [ln.split("==")[0] for ln in lines] == ["setuptools"]

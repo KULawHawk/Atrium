@@ -322,6 +322,28 @@ def test_no_review_console_surface_and_an_old_one_is_warned_not_deleted(inst, ca
     assert "old Review Console" not in capsys.readouterr().out
 
 
+def test_an_unreadable_old_review_console_launcher_is_a_fail_row(inst, monkeypatch, capsys) -> None:
+    m, lay, settings, shell, tmp = inst
+    old_bin, old_cap = lay.bin / "Open Review Console.cmd", lay.root / "Open Review Console.cmd"
+    old_bin.parent.mkdir(parents=True, exist_ok=True)
+    old_bin.write_text("x", encoding="ascii")
+    old_cap.write_text(f"{m.ip.LAUNCHER_MARK}\r\n", encoding="ascii")
+    real = Path.read_text
+
+    def read_text(self, *a, **k):
+        if self == old_bin:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    rep = m.ip.Report()
+    assert m.retired_surfaces(rep, lay, None) == []
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and f"{old_bin} could not be read (Permission denied)" in out, out
+    assert "opens nothing" in out and str(old_cap) in out  # the other one is still looked at
+    assert old_bin.exists()
+
+
 def test_someone_elses_shortcut_is_left_alone_but_our_own_is_renewed(inst, capsys) -> None:
     m, lay, settings, shell, tmp = inst
     theirs = shell.desktop / "Ad Astra Workbench.lnk"

@@ -448,6 +448,11 @@ def _all_skipped(log: Path, mark: int) -> bool:
 def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Path, done: str, status: str) -> None:
     """A part that is not a reader is measured by its own tests passing under the exact locked set."""
     name = part["name"]
+
+    def drop_env() -> None:  # an early return must not leave this run's scratch test env behind
+        if part.get("test_env"):
+            _drop_test_env(rep, name, envs, name)
+
     if part.get("test_env"):
         py = _test_env(rep, part, repo, envs, log, done, status)
         if py is None:
@@ -461,17 +466,20 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
     lines, probs = lock_reqs(tools, CFG_LOCK, WIN, load_sums(WIN)) if tools else ([], [])
     if probs or locked_install(py, lines, envs / "_logs" / f"{name}.testtools.txt", log):
         rep.row("HOLD", name, f"{done}; {status}; test tools could not be installed locked ({'; '.join(probs) or 'see ' + str(log)})")
+        drop_env()
         return
     # the part's own spoke's tests; a spoke it carries (a lens, a plugin) is proven by its own part
     dirs = [repo / "tests"] if part["roots"][0].startswith(".") else [repo / part["roots"][0].split("[")[0] / "tests"]
     dirs = [d for d in dirs if d.is_dir()]
     if not dirs:
         rep.row("HOLD", name, f"{done}; {status}; it has no tests folder to measure it by")
+        drop_env()
         return
     for extra in part.get("also_runs", {}):  # spokes with no part of their own whose suite this environment also holds
         d = repo / extra / "tests"
         if not d.is_dir():
             rep.row("FAIL", name, f"{done}; {status}; also_runs names {extra}, which has no tests folder in {repo}")
+            drop_env()
             return
         dirs.append(d)
     # test files that need other pins than the rest (the Workbench's share tests) run in a second small test environment:
@@ -481,7 +489,8 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
     runs = [(py, d, [f"--ignore={t}" for t in apart if d == dirs[0]] + ["tests"]) for d in dirs]
     if apart:
         share_py = _test_env(rep, part, repo, envs, log, done, status, te=share, tag="share-test")
-        if share_py is None:
+        if share_py is None:  # nothing runs, so the main test env made above goes too (_test_env clears its own failures)
+            drop_env()
             return
         runs.append((share_py, dirs[0], apart))
     own = read_list(LOCKS / "lists" / f"{name}_py{part['python']}.txt") or {}
@@ -2538,6 +2547,7 @@ def installed_state(envs: Path, name: str) -> str:
 
 
 BUILT_FROM: dict[str, dict[str, str]] = {}  # this run's builds, written into each part's VERIFIED marker
+TORCH_BUILD = {"cuda": False}  # this run's CPU/CUDA choice (has_nvidia), set by main
 
 
 def _digest(*chunks: bytes) -> str:
@@ -2551,12 +2561,53 @@ def _bytes_of(path: Path) -> bytes:
     return path.read_bytes() if path.is_file() else b"<missing>"
 
 
+def own_hash_lines(pins: dict[str, str] | None) -> list[str] | None:
+    """The hash-checked lines the installer would install these pins with, sorted; None (unknown) when there is no
+    list, a hash file of this machine type cannot be read, or a pin has no hash line."""
+    if pins is None:
+        return None
+    try:
+        for f in (*SUMS_FILES.get(_plat(WIN, None), ()), "SHA256SUMS_sdist.txt"):
+            (LOCKS / f).read_text(encoding="utf-8")
+        lines, probs = lock_reqs(pins, CFG_LOCK, WIN, load_sums(WIN))
+    except (OSError, ValueError):
+        return None
+    return None if probs else sorted(ln for ln in lines if not ln.startswith("--"))
+
+
+def part_hash_lines(part: dict, repo: Path, own: dict[str, str] | None) -> list[str] | None:
+    """The SUMS hash lines of every list the part's environments are installed from: its own list, its side_env list
+    (platform markers applied as side_envs does), the build tools and, without a test_env, the test tools. None
+    (unknown) when any of these is missing or has a pin with no line. A spoke_side_env's hashes are in the spoke's
+    own requirements file, which "side list" covers."""
+    lists, py = LOCKS / "lists", part["python"]
+    sets = [own, read_list(lists / f"_build_tools_py{py}.txt") or None]  # an empty build tools list builds nothing
+    if not part.get("test_env"):
+        sets.append(read_list(lists / f"_test_tools_py{py}.txt"))
+    se = part.get("side_env")
+    if se:
+        pins = read_list(lists / f"_{se['name']}_cli_py{se['python']}.txt")
+        ef = repo / se["engine_file"] if se.get("engine_file") else None
+        if pins is not None and ef is not None and ef.is_file():
+            skip = "linux" if WIN else "win32"
+            gone = {n for n, p in engine_markers(ef).items() if p == skip}
+            pins = {n: v for n, v in pins.items() if n not in gone}
+        sets.append(pins)
+    found = [own_hash_lines(pins) for pins in sets]
+    return None if any(lines is None for lines in found) else sorted({ln for lines in found for ln in lines})
+
+
 def built_from(part: dict, src: Path) -> dict[str, str]:
     """A sha256 of each thing a part's environments and models are built from, as the code and kit ask for it NOW:
     "package list" (its locked list file), "in-repo closure" (the source folders installed and what their pyprojects
-    declare), "side list" (side environments) and "models" (model steps, pins and the reader's own fetch scripts)."""
+    declare), "side list" (side environments), "models" (model steps, pins and the reader's own fetch scripts),
+    "hash lines" (the SUMS hashes of every list its environments are installed from; "" = unknown) and, only for a part that installs torch,
+    "torch build" (CPU or CUDA)."""
     repo = src / part["repo"]
-    out = {"package list": _digest(_bytes_of(LOCKS / "lists" / f"{part['name']}_py{part['python']}.txt"))}
+    own_list = LOCKS / "lists" / f"{part['name']}_py{part['python']}.txt"
+    out = {"package list": _digest(_bytes_of(own_list))}
+    pins = read_list(own_list)
+    torch = "torch" in (pins or {})
     dirs = [a for a in closure(repo, part["roots"]) if a != "-e"] + [str(src / r) for r in part.get("add_repos", [])]
     chunks = []
     for d in dirs:
@@ -2566,7 +2617,13 @@ def built_from(part: dict, src: Path) -> dict[str, str]:
         proj = tomllib.loads(pp.read_text(encoding="utf-8")).get("project", {}) if pp.is_file() else {}
         asked = {k: proj.get(k) for k in ("dependencies", "optional-dependencies", "entry-points", "scripts", "gui-scripts")}
         chunks.append(json.dumps([folder.relative_to(src).as_posix(), extras, asked], sort_keys=True).encode())
+        wanted = list(asked["dependencies"] or [])
+        for x in extras.rstrip("]").split(","):
+            wanted += (asked["optional-dependencies"] or {}).get(x.strip(), [])
+        torch = torch or any(_req_name(r) == "torch" for r in wanted)
     out["in-repo closure"] = _digest(*sorted(chunks))
+    hashed = part_hash_lines(part, repo, pins)
+    out["hash lines"] = "" if hashed is None else _digest(*(ln.encode() for ln in hashed))
     side = []
     se = part.get("side_env")
     if se:
@@ -2578,6 +2635,8 @@ def built_from(part: dict, src: Path) -> dict[str, str]:
         side.append(_bytes_of(needs[0].parent / needs[1]["requirements"]) if needs else b"<no table>")
     if side:
         out["side list"] = _digest(*side)
+    if torch or any(re.search(rb"(?im)^[ \t]*torch[ \t]*==", c) for c in side):
+        out["torch build"] = _digest(b"CUDA" if TORCH_BUILD["cuda"] else b"CPU")
     steps = part.get("models")
     if steps:
         chunks = [json.dumps(steps, sort_keys=True).encode()]
@@ -2605,9 +2664,9 @@ def compare_built_from(rep: Report, part: dict, src: Path, env: Path) -> None:
         old = {}
     for what, new in built_from(part, src).items():
         was = old.get(what)
-        if was == new:
+        if new and was == new:  # an empty value is "unknown": it never matches
             continue
-        shas = f"({was[:12] if was else 'unknown'} vs {new[:12]})"
+        shas = f"({was[:12] if was else 'unknown'} vs {new[:12] or 'unknown'})"
         if what == "models":
             rep.row("FAIL", part["name"], f"its model pins differ from, or are unknown for, the ones it was built with "
                     f"{shas}; the model step must re-run: add it to -Only")
@@ -2786,6 +2845,7 @@ def main(argv: list[str] | None = None) -> int:
     for u in sorted(unknown):
         rep.row("FAIL", u, "not a part in parts.json")
     gpu = False if a.dry_run else has_nvidia()
+    TORCH_BUILD["cuda"] = gpu
     print(f"Nestegg phase 3 (parts): {len(parts)} parts, machine: {PLAT}, torch build: {'CUDA' if gpu else 'CPU'}"
           f"{'  [DRY RUN]' if a.dry_run else ''}")
     if PLAT not in SUMS_FILES:
@@ -2799,7 +2859,11 @@ def main(argv: list[str] | None = None) -> int:
     # Every import outside the part's own packages is checked in the part's environment, including names from the
     # five repos (Jake 11/22: anything referenced is part of the build). A Conclave part that imports locutus,
     # obsidian or another conclave_* distribution must have it installed, or the probe names it as a FAIL.
-    sums = load_sums(WIN)
+    try:
+        sums = load_sums(WIN)
+    except (OSError, ValueError) as exc:  # no hashes at all: nothing installs from a list, and every checked part FAILs
+        rep.row("FAIL", "hash list", f"a SHA256SUMS file could not be read ({exc})")
+        sums = {}
     CFG_LOCK.update(cfg)
     INSTALL_ROOT["root"] = a.root or a.envs.parent
     tools = add_prereq_paths(INSTALL_ROOT["root"])
@@ -2825,11 +2889,13 @@ def main(argv: list[str] | None = None) -> int:
             outcome = "FAIL" if rep.fails > f0 else "HOLD" if rep.holds > h0 else "PASS"
             readers.append(reader_entry(rep, p, a.envs, outcome))
     checked_readers: list[dict] = []
-    modes: dict[str, list[str]] = {"rebuilt": [], "rebuild failed": [], "checked only": [], "check failed": [], "not installed": []}
+    checked = "would check" if a.dry_run else "checked only"  # a dry run checks nothing
+    rebuilt = "would rebuild" if a.dry_run else "rebuilt"
+    modes: dict[str, list[str]] = {rebuilt: [], "rebuild failed": [], checked: [], "check failed": [], "not installed": []}
     if only:  # every other installed part now runs the new code too: check it, without rebuilding it
         for p in parts:
             bad = p["name"] in failed_parts
-            modes["rebuild failed" if bad else "rebuilt"].append(p["name"])
+            modes["rebuild failed" if bad else rebuilt].append(p["name"])
             if not a.dry_run:
                 rep.row("INFO", p["name"], "rebuild FAILED (see its rows above)" if bad else "rebuilt")
         for p in (p for p in cfg["parts"] if p["name"] not in only):
@@ -2841,9 +2907,11 @@ def main(argv: list[str] | None = None) -> int:
             f0, h0 = rep.fails, rep.holds
             if state == "set aside":
                 rep.row("FAIL", p["name"], "not checked: only set-aside copies are left, no environment is in use")
+            elif a.dry_run and state == "unfinished":
+                rep.row("FAIL", p["name"], f"not checked: {a.envs / p['name']} is a build that did not finish")
             elif a.dry_run:
                 rep.row("TODO", p["name"], "would be checked only (import probe and warmup), not rebuilt")
-                modes["checked only"].append(p["name"])
+                modes[checked].append(p["name"])
                 continue
             else:
                 entry = check_part(rep, p, a.src, a.envs, set())
@@ -2854,7 +2922,7 @@ def main(argv: list[str] | None = None) -> int:
                 modes["check failed"].append(p["name"])
                 failed_parts.append(p["name"])
             else:
-                modes["checked only"].append(p["name"])
+                modes[checked].append(p["name"])
                 if rep.holds > h0:
                     held_parts.append(p["name"])
     if not only:
