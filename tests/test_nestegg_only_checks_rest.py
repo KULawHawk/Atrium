@@ -211,6 +211,7 @@ def test_two_commits_only_rebuilds_the_named_part_checks_the_rest_and_goes_back(
     assert lines[-3] == ("NESTEGG-PARTS-ONLY: rebuilt 1: C; rebuild failed 0: none; checked only 1: harness_adapters; "
                          "check failed 3: A,B,D; not installed 1: Never")
     assert lines[-2].startswith("NESTEGG-PARTS RE-RUN: FAIL parts: A,B,D;") and "-Only A,B,D" in lines[-2]
+    assert "outside any part" not in lines[-2]
     assert lines[-1].startswith("NESTEGG-PARTS: FAIL ")
     assert rig.record()["A"]["status"] == "FAIL"  # LensRunner refuses the reader that broke
 
@@ -244,3 +245,50 @@ def test_a_check_that_cannot_run_is_a_fail_row(tmp_path: Path, monkeypatch, caps
     assert "warmup could not run: " in out
     assert "FAIL  C " in out and "the check could not run (SystemExit" in out
     assert "check failed 5: A,B,C,D,harness_adapters" in out
+
+
+def _rows(out: str, part: str) -> str:
+    return "\n".join(ln for ln in out.splitlines() if ln.startswith(f"FAIL  {part} "))
+
+
+def test_a_changed_package_list_or_model_pin_is_a_fail_and_an_unchanged_one_passes(tmp_path: Path, monkeypatch, capsys) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    pinned = tmp_path / "kit" / "models_pinned.json"
+    pinned.write_text(json.dumps({"readers": {"A": {"models": {"m": {"revision": "one"}}}}}), encoding="utf-8")
+    rig.parts[0]["models"] = [{"step": "pinned_models"}]
+    rig.write_parts()
+    monkeypatch.setattr(rig.ip, "models", lambda *a, **k: None)        # no model downloads in this test
+    monkeypatch.setattr(rig.ip, "saved_models", lambda *a, **k: None)
+    rig.fetch(1, capsys)
+    assert rig.install(capsys)[0] == 0
+    rc, out = rig.install(capsys, "--only", "NoSuchPart")              # nothing changed
+    assert "checked only 5: A,B,C,D,harness_adapters; check failed 0: none" in out, out
+
+    (tmp_path / "kit" / "locks" / "lists" / f"B_py{PY}.txt").write_text("# a new release's list\n", encoding="utf-8")
+    (rig.src / "Conclave" / "conclave_c" / "pyproject.toml").write_text(
+        '[project]\nname = "conclave-c"\ndependencies = ["requests"]\n', encoding="utf-8")
+    req = rig.src / "Conclave" / "conclave_d" / "src" / "conclave_d" / "engine_requirements.txt"
+    req.write_text("# same pins, new list\n" + req.read_text(encoding="utf-8"), encoding="utf-8")
+    pinned.write_text(json.dumps({"readers": {"A": {"models": {"m": {"revision": "two"}}}}}), encoding="utf-8")
+    rc, out = rig.install(capsys, "--only", "NoSuchPart")
+    assert rc == 1
+    assert "the model step must re-run" in _rows(out, "A")
+    for part, what in (("B", "package list"), ("C", "in-repo closure"), ("D", "side list")):
+        assert "built from a different package list than the new code (" in _rows(out, part), out
+        assert f"[{what}]; add it to -Only" in _rows(out, part), out
+    assert not _rows(out, "harness_adapters")
+    assert "-Only A,B,C,D" in out.rstrip().splitlines()[-2]
+
+
+def test_an_environment_with_no_record_of_what_it_was_built_from_is_a_fail(tmp_path: Path, monkeypatch, capsys) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    rig.fetch(1, capsys)
+    assert rig.install(capsys)[0] == 0
+    (rig.envs / "B" / rig.ip.VERIFIED).write_text('{"part": "B"}', encoding="utf-8")   # the marker an older kit wrote
+    (rig.envs / "C" / rig.ip.VERIFIED).rename(tmp_path / "c-marker")                   # before the marker existed
+    (rig.envs / "C" / rig.ip.BUILDING).rename(tmp_path / "c-building")
+    rc, out = rig.install(capsys, "--only", "NoSuchPart")
+    assert rc == 1
+    for part in ("B", "C"):
+        assert "built from a different package list than the new code (unknown vs " in _rows(out, part), out
+    assert "check failed 2: B,C" in out

@@ -820,10 +820,12 @@ def build_part(rep: Report, part: dict, cfg: dict, src: Path, envs: Path, dry: b
             rep.row("FAIL", name, f"could not set the existing environment aside ({e}); close any program using {env}, "
                     "then run again. Nothing was changed")
             return
+    BUILT_FROM.pop(name, None)
     ok = _build_env(rep, part, src, envs, env, log, base, lines, repo, local, stamp)
     if ok:
         try:
-            (env / VERIFIED).write_text(json.dumps({"verified": stamp, "part": name}) + "\n", encoding="utf-8")
+            (env / VERIFIED).write_text(json.dumps({"verified": stamp, "part": name,
+                                                    "built_from": BUILT_FROM.pop(name, {})}) + "\n", encoding="utf-8")
         except OSError as e:
             rep.row("FAIL", f"{name} verified marker", f"the new build passed but {env / VERIFIED} could not be "
                     f"written ({e}), so it cannot be counted as a working copy")
@@ -927,8 +929,17 @@ def _build_env(rep: Report, part: dict, src: Path, envs: Path, env: Path, log: P
         own_tests(rep, part, repo, py, envs, log, done, status)
     env_ok = rep.fails == core
     rep.row("INFO", f"{name} build tools", "pip fetches the build backend for the part's own source (e.g. setuptools) at install time; not locked yet")
+    before_side = rep.fails
     side_envs(rep, part, src, envs, log, py)
+    before_models = rep.fails
     models(rep, part, src, repo, envs, py, log)  # before the probe: a model can be an importable package
+    # what this environment was built from, for a later -Only run; a step that failed records nothing (= unknown)
+    built = built_from(part, src)
+    if before_models != before_side:
+        built.pop("side list", None)
+    if rep.fails != before_models:
+        built.pop("models", None)
+    BUILT_FROM[name] = built
     if part.get("harness_from"):
         harness(rep, part, envs, py, log)
     before_probe = rep.fails
@@ -2418,6 +2429,85 @@ def installed_state(envs: Path, name: str) -> str:
     return "set aside" if any(list(envs.glob(f"{name}.{k}-*")) for k in kinds) else "absent"
 
 
+BUILT_FROM: dict[str, dict[str, str]] = {}  # this run's builds, written into each part's VERIFIED marker
+
+
+def _digest(*chunks: bytes) -> str:
+    h = hashlib.sha256()
+    for c in chunks:
+        h.update(f"{len(c)}:".encode() + c)
+    return h.hexdigest()
+
+
+def _bytes_of(path: Path) -> bytes:
+    return path.read_bytes() if path.is_file() else b"<missing>"
+
+
+def built_from(part: dict, src: Path) -> dict[str, str]:
+    """A sha256 of each thing a part's environments and models are built from, as the code and kit ask for it NOW:
+    "package list" (its locked list file), "in-repo closure" (the source folders installed and what their pyprojects
+    declare), "side list" (side environments) and "models" (model steps, pins and the reader's own fetch scripts)."""
+    repo = src / part["repo"]
+    out = {"package list": _digest(_bytes_of(LOCKS / "lists" / f"{part['name']}_py{part['python']}.txt"))}
+    dirs = [a for a in closure(repo, part["roots"]) if a != "-e"] + [str(src / r) for r in part.get("add_repos", [])]
+    chunks = []
+    for d in dirs:
+        folder, _, extras = d.partition("[")
+        folder = Path(folder)
+        pp = folder / "pyproject.toml"
+        proj = tomllib.loads(pp.read_text(encoding="utf-8")).get("project", {}) if pp.is_file() else {}
+        asked = {k: proj.get(k) for k in ("dependencies", "optional-dependencies", "entry-points", "scripts", "gui-scripts")}
+        chunks.append(json.dumps([folder.relative_to(src).as_posix(), extras, asked], sort_keys=True).encode())
+    out["in-repo closure"] = _digest(*sorted(chunks))
+    side = []
+    se = part.get("side_env")
+    if se:
+        side.append(_bytes_of(LOCKS / "lists" / f"_{se['name']}_cli_py{se['python']}.txt"))
+        if se.get("engine_file"):
+            side.append(_bytes_of(repo / se["engine_file"]))
+    if part.get("spoke_side_env"):
+        needs = runtime_side_env(repo, part)
+        side.append(_bytes_of(needs[0].parent / needs[1]["requirements"]) if needs else b"<no table>")
+    if side:
+        out["side list"] = _digest(*side)
+    steps = part.get("models")
+    if steps:
+        chunks = [json.dumps(steps, sort_keys=True).encode()]
+        pinned = HERE / "models_pinned.json"
+        reader = json.loads(pinned.read_text(encoding="utf-8")).get("readers", {}).get(part["name"]) if pinned.is_file() else None
+        chunks.append(json.dumps(reader, sort_keys=True).encode())
+        spoke = repo / part["roots"][0].split("[")[0]
+        scripts = {m["script"] for m in steps if m.get("script")}
+        if any(m.get("step") == "pinned_models" for m in steps):
+            scripts |= {"scripts/fetch_model.py"} | {m["reader_check"] for m in (reader or {}).get("models", {}).values()
+                                                    if m.get("reader_check")}
+        chunks += [_bytes_of(spoke / f) for f in sorted(scripts)]
+        if any(m.get("step") == "htrlens_models" for m in steps):
+            chunks.append(_bytes_of(HERE / "htrlens_models.json"))
+        out["models"] = _digest(*chunks)
+    return out
+
+
+def compare_built_from(rep: Report, part: dict, src: Path, env: Path) -> None:
+    """A part that is not rebuilt must have been built from what the new code asks for; a difference, or no record to
+    compare with, is a FAIL row."""
+    try:
+        old = json.loads((env / VERIFIED).read_text(encoding="utf-8")).get("built_from") or {}
+    except (OSError, ValueError, AttributeError):
+        old = {}
+    for what, new in built_from(part, src).items():
+        was = old.get(what)
+        if was == new:
+            continue
+        shas = f"({was[:12] if was else 'unknown'} vs {new[:12]})"
+        if what == "models":
+            rep.row("FAIL", part["name"], f"its model pins differ from, or are unknown for, the ones it was built with "
+                    f"{shas}; the model step must re-run: add it to -Only")
+        else:
+            rep.row("FAIL", part["name"], f"built from a different package list than the new code {shas} [{what}]; "
+                    "add it to -Only")
+
+
 def side_checks(rep: Report, part: dict, src: Path, envs: Path, log: Path) -> None:
     """The side environments of a part that is not rebuilt: the engine still starts and the spoke's warmup still passes
     with the current code, and the current code still asks for the versions that are installed."""
@@ -2496,10 +2586,11 @@ def check_part(rep: Report, part: dict, src: Path, envs: Path, local: set[str]) 
                 if m.get("step") == "spacy_model" and not spacy_pin_ok(py, m["name"], log):
                     rep.row("FAIL", f"{name} model", f"{m['name']} does not match the current code's pin (see {log})")
             side_checks(rep, part, src, envs, log)
+            compare_built_from(rep, part, src, env)
             if part.get("harness_from"):
                 harness(rep, part, envs, py, log)
         if is_reader(part):
-            entry = reader_entry(rep, part, envs, "HOLD")
+            entry = reader_entry(rep, part, envs, was if was in ("PASS", "HOLD") else "HOLD")
             if entry["status"] != "FAIL":
                 host_selftest(rep, [entry], envs)
                 if str(entry["host_selftest"]).startswith("NOT_RUN"):
@@ -2613,9 +2704,11 @@ def main(argv: list[str] | None = None) -> int:
     readers = []
     failed_parts: list[str] = []  # the end line names them, with the command that re-runs only those
     held_parts: list[str] = []
+    rows_in_parts = 0  # FAIL rows that belong to a part: the end line counts only the others as "outside any part"
     for p in parts:
         f0, h0 = rep.fails, rep.holds
         build_part(rep, p, cfg, a.src, a.envs, a.dry_run, gpu, set(), sums)
+        rows_in_parts += rep.fails - f0
         if rep.fails > f0:
             failed_parts.append(p["name"])
         elif rep.holds > h0:
@@ -2648,6 +2741,7 @@ def main(argv: list[str] | None = None) -> int:
                 entry = check_part(rep, p, a.src, a.envs, set())
                 if entry:
                     checked_readers.append(entry)
+            rows_in_parts += rep.fails - f0
             if rep.fails > f0:
                 modes["check failed"].append(p["name"])
                 failed_parts.append(p["name"])
@@ -2671,7 +2765,7 @@ def main(argv: list[str] | None = None) -> int:
                                      f"{', '.join(HOME_GAPS[:3])}); free space on the home copy's drive and run again")
     if only:
         print("NESTEGG-PARTS-ONLY: " + "; ".join(f"{k} {len(v)}: {','.join(v) or 'none'}" for k, v in modes.items()))
-    print(rerun_line(failed_parts, held_parts, rep.fails, a.envs, a.src))
+    print(rerun_line(failed_parts, held_parts, len(failed_parts) + rep.fails - rows_in_parts, a.envs, a.src))
     counts = f"HOLD {rep.holds}, PASS {rep.passes}"
     if rep.fails:
         print(f"NESTEGG-PARTS: FAIL {rep.fails}, {counts}")
