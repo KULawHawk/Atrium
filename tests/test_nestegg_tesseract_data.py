@@ -14,6 +14,20 @@ from pathlib import Path
 import pytest
 
 NESTEGG = Path(__file__).resolve().parents[1] / "tools" / "nestegg"
+
+# PC-17: on Windows (340) only the pinned pwsh 7.6.11 may start; a bare "pwsh" there is the 7.6.10 MSI.
+# NESTEGG_TEST_PWSH names a pwsh by hand; else Windows uses the pinned path (or none), other systems the PATH one.
+PINNED_PWSH = r"C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe"
+PWSH_ON_POSIX = "pwsh"
+
+
+def _pwsh() -> str | None:
+    named = os.environ.get("NESTEGG_TEST_PWSH")
+    if named:
+        return named
+    if os.name == "nt":
+        return PINNED_PWSH if Path(PINNED_PWSH).is_file() else None
+    return shutil.which(PWSH_ON_POSIX)
 PROBE = r"""
 param([string]$Script, [string]$Dir, [string]$Pins)
 $errs = $null; $tok = $null
@@ -31,8 +45,8 @@ FILES = {"tessdata/eng.traineddata": b"eng data", "tessdata/osd.traineddata": b"
 
 
 def _run(tmp_path: Path, script: str, pins: str | None = None) -> list[str]:
-    pwsh = os.environ.get("NESTEGG_TEST_PWSH") or shutil.which("pwsh")
-    if not pwsh or os.name == "nt":
+    ps7 = _pwsh()
+    if not ps7 or os.name == "nt":
         pytest.skip("needs a pwsh and a POSIX stand-in for tesseract.exe")
     if pins is None:
         pins = json.dumps({"programs": {"tesseract_dir": {"sha256": "0" * 64, "file_name": "t.exe", "contained_files": {
@@ -42,7 +56,7 @@ def _run(tmp_path: Path, script: str, pins: str | None = None) -> list[str]:
     exe.write_text("#!/bin/sh\necho eng\n", encoding="ascii")
     exe.chmod(0o755)
     (tmp_path / "probe.ps1").write_text(PROBE, encoding="utf-8")
-    r = subprocess.run([pwsh, "-NoProfile", "-File", str(tmp_path / "probe.ps1"), "-Script", str(NESTEGG / script),
+    r = subprocess.run([ps7, "-NoProfile", "-File", str(tmp_path / "probe.ps1"), "-Script", str(NESTEGG / script),
                         "-Dir", str(tmp_path / "tess"), "-Pins", str(tmp_path / "pins.json")],
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr

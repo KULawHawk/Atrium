@@ -10,6 +10,20 @@ import pytest
 
 NESTEGG = Path(__file__).resolve().parents[1] / "tools" / "nestegg"
 
+# PC-17: on Windows (340) only the pinned pwsh 7.6.11 may start; a bare "pwsh" there is the 7.6.10 MSI.
+# NESTEGG_TEST_PWSH names a pwsh by hand; else Windows uses the pinned path (or none), other systems the PATH one.
+PINNED_PWSH = r"C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe"
+PWSH_ON_POSIX = "pwsh"
+
+
+def _pwsh() -> str | None:
+    named = os.environ.get("NESTEGG_TEST_PWSH")
+    if named:
+        return named
+    if os.name == "nt":
+        return PINNED_PWSH if Path(PINNED_PWSH).is_file() else None
+    return shutil.which(PWSH_ON_POSIX)
+
 
 def _mod():
     spec = importlib.util.spec_from_file_location("install_parts_rerun", NESTEGG / "install_parts.py")
@@ -66,17 +80,17 @@ def test_install_ps1_refuses_unknown_options_before_anything_runs(tmp_path: Path
     refuse = ps.index("if ($refused.Count -gt 0)")
     assert "[CmdletBinding(PositionalBinding=$false)]" in ps[:refuse]
     assert refuse < ps.index("$Pwsh7 = ") and "nothing was done" in ps[refuse:refuse + 400]
-    pwsh = os.environ.get("NESTEGG_TEST_PWSH") or shutil.which("pwsh")
-    if not pwsh:
+    ps7 = _pwsh()
+    if not ps7:
         return  # the text checks above still hold; the run below needs a pwsh
-    r = subprocess.run([pwsh, "-NoProfile", "-File", str(NESTEGG / "Install-AdAstra.ps1"), "-InstallRoot", str(tmp_path / "r"),
+    r = subprocess.run([ps7, "-NoProfile", "-File", str(NESTEGG / "Install-AdAstra.ps1"), "-InstallRoot", str(tmp_path / "r"),
                         "-Onyl", "workbench"], capture_output=True, text=True, timeout=120)
     assert r.returncode == 1 and "NESTEGG-INSTALL: FAIL - unknown option(s) or stray word(s): -Onyl workbench" in r.stdout
     assert not (tmp_path / "r").exists()
     # A stray word (a space where -Only needs a comma) must not bind to -InstallRoot by position (R3b, 12/30).
     home = tmp_path / "home"
     home.mkdir()
-    r = subprocess.run([pwsh, "-NoProfile", "-File", str(NESTEGG / "Install-AdAstra.ps1"), "-Only", "workbench", "reviewconsole"],
+    r = subprocess.run([ps7, "-NoProfile", "-File", str(NESTEGG / "Install-AdAstra.ps1"), "-Only", "workbench", "reviewconsole"],
                        capture_output=True, text=True, timeout=120, cwd=tmp_path, env={**os.environ, "USERPROFILE": str(home)})
     assert r.returncode == 1 and "stray word(s): reviewconsole" in r.stdout, r.stdout + r.stderr
     assert not (tmp_path / "reviewconsole").exists() and not (home / "AdAstra").exists()
@@ -84,10 +98,10 @@ def test_install_ps1_refuses_unknown_options_before_anything_runs(tmp_path: Path
 
 @pytest.mark.parametrize("extra", [["-Verbose"], ["-ErrorAction", "SilentlyContinue"], ["-vb"]])
 def test_install_ps1_refuses_common_parameters(tmp_path: Path, extra: list[str]) -> None:
-    pwsh = os.environ.get("NESTEGG_TEST_PWSH") or shutil.which("pwsh")
-    if not pwsh:
+    ps7 = _pwsh()
+    if not ps7:
         pytest.skip("needs a pwsh")
-    r = subprocess.run([pwsh, "-NoProfile", "-File", str(NESTEGG / "Install-AdAstra.ps1"), "-InstallRoot", str(tmp_path / "r"),
+    r = subprocess.run([ps7, "-NoProfile", "-File", str(NESTEGG / "Install-AdAstra.ps1"), "-InstallRoot", str(tmp_path / "r"),
                         "-DryRun", *extra], capture_output=True, text=True, timeout=120, cwd=tmp_path,
                        env={**os.environ, "USERPROFILE": str(tmp_path)})
     name = {"-vb": "-Verbose"}.get(extra[0], extra[0])
@@ -105,14 +119,29 @@ def test_only_without_workbench_skips_locutus_capture(tmp_path: Path, monkeypatc
 
 
 def test_the_refusal_lets_every_known_option_through(tmp_path: Path) -> None:
-    pwsh = os.environ.get("NESTEGG_TEST_PWSH") or shutil.which("pwsh")
-    if not pwsh:
+    ps7 = _pwsh()
+    if not ps7:
         pytest.skip("needs a pwsh")
     ps = (NESTEGG / "Install-AdAstra.ps1").read_text(encoding="utf-8")
     stub = tmp_path / "head.ps1"  # only the param block and the refusal, then a marker: nothing of the install runs
     stub.write_text(ps[:ps.index("# ---- PowerShell 7 only")] + "Write-Host 'BOUND-OK'\n", encoding="utf-8")
     every = ["-InstallRoot", "r", "-Src", "s", "-Bundle", "b", "-ReadersOn", "x", "-Customized", "-NoDesktop", "-Only", "a,b", "-DryRun"]
     for args in ([], every):
-        r = subprocess.run([pwsh, "-NoProfile", "-File", str(stub), *args], capture_output=True, text=True, timeout=120,
+        r = subprocess.run([ps7, "-NoProfile", "-File", str(stub), *args], capture_output=True, text=True, timeout=120,
                            env={**os.environ, "USERPROFILE": str(tmp_path)})
         assert r.returncode == 0 and r.stdout.strip() == "BOUND-OK", r.stdout + r.stderr
+
+
+def test_windows_never_falls_back_to_a_bare_pwsh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PC-17: these tests ship in the 340 kit, where a bare "pwsh" on PATH is the 7.6.10 MSI. On Windows the helper
+    takes only NESTEGG_TEST_PWSH or the pinned path; it never asks PATH."""
+    def no_path_lookup(*a, **k):
+        raise AssertionError("PATH lookup for pwsh on Windows")
+    monkeypatch.delenv("NESTEGG_TEST_PWSH", raising=False)
+    monkeypatch.setattr(shutil, "which", no_path_lookup)
+    monkeypatch.setattr(os, "name", "nt")
+    got = _pwsh()
+    monkeypatch.undo()
+    assert got in (None, PINNED_PWSH)
+    monkeypatch.setenv("NESTEGG_TEST_PWSH", "/x/pwsh")
+    assert _pwsh() == "/x/pwsh"
