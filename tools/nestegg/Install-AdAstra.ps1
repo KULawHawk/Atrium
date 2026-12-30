@@ -144,9 +144,32 @@ function Held-GB {
     if ($LASTEXITCODE -eq 0 -and [double]::TryParse(("$out").Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$gb)) { return $gb }
     return 0
 }
-function Need-Free([string]$Phase, [double]$NeedGB) {
+function Reusable {
+    # B2: bytes and count of pinned model files already in place (saved_copies.py reusable: size and sha256 checked).
+    # Anything unreadable, a failed run or an unexpected answer is no credit at all.
+    try {
+        $out = & py -3.13 -I (Join-Path $here 'saved_copies.py') reusable $InstallRoot 2>$null
+        if ($LASTEXITCODE -eq 0 -and "$(@($out) | Select-Object -Last 1)" -cmatch '^REUSABLE (\d+) (\d+)$') { return @([double]$Matches[1], [int]$Matches[2]) }
+    } catch { Write-Host ("WARN  reusable model files          could not be counted ({0}); no credit" -f $_.Exception.Message) }
+    return @(0, 0)
+}
+function Need-Free([string]$Phase, [double]$NeedGB, [switch]$CreditModels) {
     if ($DryRun) { return }
     try { $free = Free-GB } catch { Done ("NESTEGG-INSTALL: FAIL - could not read free space on the install drive before {0}; nothing more started" -f $Phase) 1 }
+    # B2: only when free space alone is short, and never below the 5 GB floor of real free space
+    if ($CreditModels -and $free -lt $NeedGB -and $free -ge 5) {
+        Write-Host ("INFO  free space before {0}: {1} GB free, under {2}; hashing the model files already in place (this can take several minutes)" -f $Phase, $free, $NeedGB)
+        $found = Reusable
+        $credit = [math]::Floor($found[0] / 1GB * 10) / 10   # rounded down
+        $sum = [math]::Round($free + $credit, 1)
+        $row = "disk: {0} GB free + {1} GB already in place ({2} files, sha256 checked) = {3}; need {4}" -f $free, $credit, $found[1], $sum, $NeedGB
+        if ($sum -ge $NeedGB) {
+            Write-Host "PASS  $row"
+            if ($null -ne $script:resultRows) { $script:resultRows.Add("PASS  $row") }
+            return
+        }
+        Done ("NESTEGG-INSTALL: FAIL - {0} needs about {1} GB free on {2}, {3} GB free; {0} not started (free space and run again: finished work is kept). {4}" -f $Phase, $NeedGB, (Split-Path -Qualifier $InstallRoot), $free, $row) 1
+    }
     if ($free -lt $NeedGB) {
         Done ("NESTEGG-INSTALL: FAIL - {0} needs about {1} GB free on {2}, {3} GB free; {0} not started (free space and run again: finished work is kept)" -f $Phase, $NeedGB, (Split-Path -Qualifier $InstallRoot), $free) 1
     }
@@ -188,7 +211,8 @@ elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 2 exit {0} (see the FA
 $missing = $repos | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Src $_) -PathType Container) }
 if ($missing -and -not $DryRun) { Done ("NESTEGG-INSTALL: FAIL - source folders missing in {0}: {1}" -f $Src, ($missing -join ', ')) 1 }
 
-Need-Free 'phase 3' ([math]::Max(5, $Phase3WorstGB - (Held-GB)))
+# -Only re-runs get no credit (B2 is for the full-install figure); install_parts.py's per-part gates are unchanged.
+Need-Free 'phase 3' ([math]::Max(5, $Phase3WorstGB - (Held-GB))) -CreditModels:(-not $Only)
 Write-Host "=== phase 3 of 4: parts ==="
 if ($missing) {
     Write-Host ("TODO  phase 3 dry run not run: the code is not in {0} yet (a dry run downloads nothing)" -f $Src)
