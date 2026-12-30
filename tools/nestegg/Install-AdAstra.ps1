@@ -9,7 +9,8 @@
 #   ... Install AdAstra.cmd -Src C:\dev                   (use clones already there: checked, never changed)
 #   ... Install AdAstra.cmd -NoDesktop                    (Start menu shortcuts only)
 #   ... Install AdAstra.cmd -Src C:\AdAstra\src -Only A,B (re-run only parts A and B into the same install, then
-#                                  phase 4; every other environment is reused, a rebuilt one is set aside, not deleted)
+#                                  phase 4; a rebuilt environment is set aside, not deleted. Every other installed part is
+#                                  checked, not rebuilt: its import probe and warmup run against the code now in -Src)
 #
 # It runs, in order, stopping at the first phase that FAILs (a HOLD carries on and is reported at the end):
 #   phase 1  Install-Prereqs.ps1   the Windows programs (Python 3.13, Git, GitHub CLI, Tesseract, Poppler, ...)
@@ -26,6 +27,7 @@
 # The same line and the result rows are also written to <InstallRoot>\out\LATEST_RESULT.txt (a fixed name to watch)
 # and to <InstallRoot>\out\RESULT_<UTC time>.txt; not for -DryRun. The previous LATEST_RESULT.txt is renamed
 # .kept-<time> first, never written over or deleted.
+[CmdletBinding(PositionalBinding=$false)]
 param(
     [string]$InstallRoot = (Join-Path $env:USERPROFILE 'AdAstra'),
     [string]$Src = '',
@@ -34,8 +36,17 @@ param(
     [switch]$Customized,
     [switch]$NoDesktop,
     [string]$Only = '',
-    [switch]$DryRun
+    [switch]$DryRun,
+    # Anything not matched to a named option lands here (no option takes a value by position), so it can be refused below.
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$UnknownArgs
 )
+# An option this script does not know, or a stray word, is refused before anything runs. Without this a mistyped option
+# (an old kit's -Only) silently became a full install, and a stray word ("-Only workbench reviewconsole", a space for a
+# comma) silently became -InstallRoot reviewconsole by position (Reviewer L + R3b, 12/30).
+if ($UnknownArgs -and $UnknownArgs.Count -gt 0) {
+    Write-Host ("NESTEGG-INSTALL: FAIL - unknown option(s) or stray word(s): {0}. Known: -InstallRoot -Src -Bundle -ReadersOn -Customized -NoDesktop -Only -DryRun (each value after its own option; -Only lists parts with commas, no spaces); nothing was done." -f ($UnknownArgs -join ' '))
+    exit 1
+}
 
 # ---- PowerShell 7 only (PC-17): a 5.x start relaunches once in the pinned pwsh 7.6.11 after its sha256 matches, or stops and says why ----
 $Pwsh7 = 'C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe'   # pinned by the PC lane; bare 'pwsh' on 340 is the 7.6.10 MSI, so never used
@@ -192,7 +203,7 @@ if ($missing) {
     $rc = $LASTEXITCODE
     if ($rc -eq 2) { $holds += 'phase 3 (parts)' }
     elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 3 exit {0} (see the FAIL rows above); phase 4 not started" -f $rc) 1 }
-    if ($Only -and -not $DryRun) { $holds += ("phase 3 (partial re-run of {0}; other parts not re-checked)" -f $Only); Write-Host "NOTE  a partial run never ends PASS: every other part keeps its result from the earlier full run (read that run's NESTEGG-PARTS RE-RUN line); a clean PASS needs a full run" }
+    if ($Only -and -not $DryRun) { $holds += ("phase 3 (partial re-run of {0}; other parts checked, not rebuilt)" -f $Only); Write-Host "NOTE  a partial run never ends PASS: every other part was checked, not rebuilt (see this run's NESTEGG-PARTS-ONLY line); a clean PASS needs a full run" }
 }
 
 $fin = Join-Path $here 'install_finish.py'

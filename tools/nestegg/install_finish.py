@@ -13,13 +13,13 @@ finish (after phase 3 built the parts):
      off or removed; any other key is left as it is; a Settings file that cannot be read is never overwritten (FAIL);
      the previous file is kept as user_settings.json.kept-<time> before the change. A run with one ON is a research
      run (RUN-11), and the row says so.
-  2. Launchers in <InstallRoot>\\bin (only where phase 3's capture launcher is not there): start the Workbench or the
-     Review Console from its own environment, with the Tesseract, Poppler and mutool folders phase 1 recorded. The
+  2. Launchers in <InstallRoot>\\bin (only where phase 3's capture launcher is not there): start the Workbench from
+     its own environment, with the Tesseract, Poppler and mutool folders phase 1 recorded. The
      Scorer (Sequoia scoring screen) has no console script: its launcher runs its environment's pythonw on
      start_screen.py (a failed start is logged to <InstallRoot>\\logs\\scorer_start.log and shown), with
      %USERPROFILE%\\AdAstra Scorer as the working folder. A missing environment, module or start_screen.py is a FAIL.
-  3. Shortcuts: Start menu folder "Ad Astra" (Workbench, Review Console, Scorer, Doctor) and, unless --no-desktop, the
-     Desktop (Workbench, Review Console, Scorer). Made with the Windows shell (WScript.Shell), values passed as environment
+  3. Shortcuts: Start menu folder "Ad Astra" (Workbench, Scorer, Doctor) and, unless --no-desktop, the
+     Desktop (Workbench, Scorer). Made with the Windows shell (WScript.Shell), values passed as environment
      variables, never pasted into script text. A shortcut that is already there and is not in this installer's
      inventory is never replaced.
   4. The install inventory <InstallRoot>\\.adastra\\install_inventory.json (Atrium INSTALL_PATH_DESIGN.md section 5):
@@ -85,9 +85,11 @@ Report = ip.Report
 SCORER_MODULE = "integration_gui"
 SCORER_FOLDER = r"%USERPROFILE%\AdAstra Scorer"  # its working folder: it writes relative paths
 APPS = (("Ad Astra Workbench", "workbench", "conclave-workbench", "Open Workbench.cmd"),
-        ("Ad Astra Review Console", "reviewconsole", "conclave-review-gui", "Open Review Console.cmd"),
         ("Ad Astra Scorer", "sequoia_bridge", f"-m {SCORER_MODULE}", "Open Scorer.cmd"))
 DOCTOR_NAME = "Ad Astra Doctor"
+# Made by earlier installs, no longer: its console script (conclave-review-gui) only prints a notice and exits.
+RETIRED_NAME = "Ad Astra Review Console"
+RETIRED_CMD = "Open Review Console.cmd"
 
 
 def now_iso() -> str:
@@ -446,6 +448,29 @@ def shortcuts(rep: Report, lay: Layout, starts: dict[str, Path], desktop: bool, 
     return made
 
 
+def retired_surfaces(rep: Report, lay: Layout, old_inv: dict | None) -> list[dict]:
+    """Review Console files an earlier install made: each one this installer can tell is its own (the launcher mark,
+    or the inventory record for a shortcut) gets a WARN. Nothing is deleted or changed. Returns the shortcut records
+    to keep, unmanaged, so a later run still knows them and doctor does not demand them back once deleted."""
+    def warn(path: Path) -> None:
+        rep.row("WARN", "old Review Console",
+                f"{path} was written by an earlier install and opens nothing; you can delete it")
+
+    for f, mark in ((lay.bin / RETIRED_CMD, BIN_MARK), (lay.root / RETIRED_CMD, ip.LAUNCHER_MARK)):
+        if f.is_file() and mark in f.read_text(encoding="utf-8", errors="replace"):
+            warn(f)
+    keep = []
+    for t in (old_inv or {}).get("external_touchpoints", []):
+        if not (isinstance(t, dict) and t.get("created_by") == "nestegg" and (t.get("managed") or t.get("retired"))):
+            continue
+        path = Path(t.get("path") or "")
+        if path.name == f"{RETIRED_NAME}.lnk" and path.is_file():
+            warn(path)
+            keep.append({"kind": t.get("kind"), "path": str(path), "created_by": "nestegg", "managed": False,
+                         "retired": True})
+    return keep
+
+
 # ---------------------------------------------------------------- 4. inventory
 def parts_state(lay: Layout) -> tuple[list[dict], list[str]]:
     cfg = json.loads((HERE / "parts.json").read_text(encoding="utf-8"))
@@ -478,7 +503,7 @@ def interpreter_touchpoints(found: dict) -> list[dict]:
 
 
 def write_inventory(rep: Report, lay: Layout, old: dict | None, made: list[dict], settings: dict | None,
-                    starts: dict[str, Path], dry: bool) -> None:
+                    starts: dict[str, Path], dry: bool, retired: list[dict] | None = None) -> None:
     pins, probs = fc.load_pins(fc.PINS)
     repos = {}
     for name in fc.REPO_DIRS:
@@ -487,8 +512,8 @@ def write_inventory(rep: Report, lay: Layout, old: dict | None, made: list[dict]
                        "release_commit": pins["repos"][name]["commit"] if pins else None}
     parts, _ = parts_state(lay)
     touch = interpreter_touchpoints(prereq_paths(lay))
-    touch += made
-    keep_paths = {t["path"] for t in made}
+    touch += made + (retired or [])
+    keep_paths = {t["path"] for t in made + (retired or [])}
     for t in (old or {}).get("external_touchpoints", []):  # a managed touchpoint from an earlier run that still exists
         if isinstance(t, dict) and t.get("managed") and t.get("path") not in keep_paths and Path(t.get("path", "")).exists():
             touch.append(t)
@@ -662,8 +687,8 @@ def core_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIMEO
     else:
         tail = (r.stderr.strip() or r.stdout.strip())[-400:]
         rep.row("FAIL", label, f"the Workbench start-up exited {r.returncode}: {tail}")
-    rep.row("INFO", "review console start-up", "not started here: it has no headless self-test; its imports are "
-                                               "proven by phase 3's probe")
+    rep.row("INFO", "review console start-up", "not started here: its own window is not built yet, so no shortcut is made "
+                                               "for it; its imports are proven by phase 3's probe")
 
 
 # ---------------------------------------------------------------- 6. Scorer start-up
@@ -932,7 +957,8 @@ def main(argv: list[str] | None = None) -> int:
     settings = settings_switches(rep, lay, a.choices, dry, ron)
     starts = launchers(rep, lay, dry)
     made = shortcuts(rep, lay, starts, not a.no_desktop, old if isinstance(old, dict) else None, dry)
-    write_inventory(rep, lay, old if isinstance(old, dict) else None, made, settings, starts, dry)
+    retired = retired_surfaces(rep, lay, old if isinstance(old, dict) else None)
+    write_inventory(rep, lay, old if isinstance(old, dict) else None, made, settings, starts, dry, retired)
     core_startup(rep, lay, dry)
     scorer_startup(rep, lay, dry)
     return final(rep, "NESTEGG-FINISH", dry)
