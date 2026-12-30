@@ -36,6 +36,12 @@ param(
     [string]$Only = '',
     [switch]$DryRun
 )
+# An option this script does not know is refused before anything runs: a script without CmdletBinding would put it in
+# $args and carry on, so a mistyped or unsupported option (an old kit's -Only) silently became a full install (Reviewer L, 12/30).
+if ($args.Count -gt 0) {
+    Write-Host ("NESTEGG-INSTALL: FAIL - unknown option(s): {0}. Known: -InstallRoot -Src -Bundle -ReadersOn -Customized -NoDesktop -Only -DryRun; nothing was done." -f ($args -join ' '))
+    exit 1
+}
 
 # ---- PowerShell 7 only (PC-17): a 5.x start relaunches once in the pinned pwsh 7.6.11 after its sha256 matches, or stops and says why ----
 $Pwsh7 = 'C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe'   # pinned by the PC lane; bare 'pwsh' on 340 is the 7.6.10 MSI, so never used

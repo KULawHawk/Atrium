@@ -54,3 +54,17 @@ def test_a_partial_run_never_ends_pass() -> None:
 def test_the_command_reminds_to_repeat_the_first_runs_flags(tmp_path: Path) -> None:
     line = _mod().rerun_line(["MinerU"], [], 1, tmp_path / "envs", tmp_path / "src")
     assert "-NoDesktop, -Bundle, -ReadersOn, -Customized" in line
+
+
+def test_install_ps1_refuses_unknown_options_before_anything_runs(tmp_path: Path) -> None:
+    import os, shutil, subprocess
+    ps = (NESTEGG / "Install-AdAstra.ps1").read_text(encoding="utf-8")
+    refuse = ps.index("if ($args.Count -gt 0)")
+    assert refuse < ps.index("$Pwsh7 = ") and "nothing was done" in ps[refuse:refuse + 400]
+    pwsh = os.environ.get("NESTEGG_TEST_PWSH") or shutil.which("pwsh")
+    if not pwsh:
+        return  # the text checks above still hold; the run below needs a pwsh
+    r = subprocess.run([pwsh, "-NoProfile", "-File", str(NESTEGG / "Install-AdAstra.ps1"), "-InstallRoot", str(tmp_path / "r"),
+                        "-Onyl", "workbench"], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 1 and "NESTEGG-INSTALL: FAIL - unknown option(s): -Onyl workbench" in r.stdout
+    assert not (tmp_path / "r").exists()
