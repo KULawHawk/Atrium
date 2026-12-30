@@ -483,24 +483,26 @@ def _fetch_any(sha: str, size: int | None, name: str, dest: Path, cfg: dict, ins
             if not origin_url:
                 say(f"SKIP  {name:<28} {label}: no original address recorded")
                 continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = _unique(dest, "download")
-            try:
-                _download(origin_url, tmp, say)
-                got = sha256_file(tmp)
-                why = None if got == sha and size in (None, tmp.stat().st_size) else f"{CHANGED}original site sent sha256 {got}"
-                if why is None:
-                    _into_place(tmp, dest)
-                    _home_link(home_folder(cfg, install_root), sha, dest, {"name": name, "bytes": dest.stat().st_size}, say, name)
-            except VerifierMissing as exc:
-                why = f"{VERIFIER_MISSING}{exc}; nothing was downloaded, and checking stays on"
-            except OSError as exc:
-                why = f"download failed: {exc}"
-                if isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError):
-                    why = (f"{TLS_REFUSED}host {getattr(exc, 'tls_host', None) or urllib.parse.urlsplit(origin_url).hostname} "
-                           f"({getattr(exc, 'reason', exc)}); nothing was downloaded, and checking stays on")
-            if why is not None and tmp.exists():
-                why += f" (the downloaded file is left at {tmp}; nothing deleted)"
+            why = _disk_short(dest.parent, size) if size else None  # a known size: never start what cannot fit
+            if why is None:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = _unique(dest, "download")
+                try:
+                    _download(origin_url, tmp, say)
+                    got = sha256_file(tmp)
+                    why = None if got == sha and size in (None, tmp.stat().st_size) else f"{CHANGED}original site sent sha256 {got}"
+                    if why is None:
+                        _into_place(tmp, dest)
+                        _home_link(home_folder(cfg, install_root), sha, dest, {"name": name, "bytes": dest.stat().st_size}, say, name)
+                except VerifierMissing as exc:
+                    why = f"{VERIFIER_MISSING}{exc}; nothing was downloaded, and checking stays on"
+                except OSError as exc:
+                    why = f"download failed: {exc}"
+                    if isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError):
+                        why = (f"{TLS_REFUSED}host {getattr(exc, 'tls_host', None) or urllib.parse.urlsplit(origin_url).hostname} "
+                               f"({getattr(exc, 'reason', exc)}); nothing was downloaded, and checking stays on")
+                if why is not None and tmp.exists():
+                    why += f" (the downloaded file is left at {tmp}; nothing deleted)"
         else:
             say(f"FAIL  {name:<28} unknown copy kind {kind!r} in saved_copies.json")
             continue

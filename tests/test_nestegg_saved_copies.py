@@ -552,6 +552,43 @@ def test_a_wrong_download_from_the_original_site_is_left_and_named(tmp_path: Pat
     assert any("nothing deleted" in r for r in rows)
 
 
+def _origin_with_free_space(tmp_path: Path, monkeypatch, free: int):
+    """One original-site fetch of a 25-byte pinned file with `free` bytes free; records the order of check and download."""
+    import shutil
+    from collections import namedtuple
+
+    data = b"w" * 25
+    events: list[str] = []
+
+    def usage(_path):
+        events.append("free space read")
+        return namedtuple("U", "total used free")(100, 100 - free, free)
+
+    def download(url, to, say=None):
+        events.append("download")
+        Path(to).write_bytes(data)
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+    monkeypatch.setattr(sc, "_download", download)
+    rows: list[str] = []
+    dest = tmp_path / "out" / "x.whl"
+    got = sc.fetch(hashlib.sha256(data).hexdigest(), 25, "x.whl", dest, _cfg({"name": "original site", "kind": "origin"}),
+                   tmp_path / "root", origin_url="https://example.invalid/x.whl", say=rows.append)
+    return got, dest, rows, events
+
+
+def test_original_site_download_is_refused_when_the_drive_lacks_room(tmp_path: Path, monkeypatch) -> None:
+    got, dest, rows, events = _origin_with_free_space(tmp_path, monkeypatch, 24)
+    assert got is None and "download" not in events, rows
+    assert any(r.startswith("FAIL") and sc.NO_SPACE in r and "GB free" in r for r in rows), rows
+    assert not dest.parent.exists() and not (tmp_path / "root").exists()  # nothing written
+
+
+def test_original_site_download_proceeds_after_the_room_check(tmp_path: Path, monkeypatch) -> None:
+    got, dest, rows, events = _origin_with_free_space(tmp_path, monkeypatch, 25)  # exactly the pinned size
+    assert got == "original site" and dest.read_bytes() == b"w" * 25, rows
+    assert events[:2] == ["free space read", "download"], events
+
+
 def test_installer_code_run_on_the_pc_deletes_only_same_run_scratch_test_folders() -> None:
     """Every delete call left in the code an install runs on the PC is a scratch test folder made in the same run
     (Decision 50 A). Anything else is a FAIL here: set it aside or leave it, and say where (SEC-8)."""
