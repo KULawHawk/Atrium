@@ -20,6 +20,8 @@ Measured or not (coordinator 11/22): a reader (conclave_lens_*, and the engines)
 measured run; otherwise it installs exactly and shows HOLD "locked, not measured". A part that is not a reader
 PASSes on a list resolved today only when its own tests pass under that exact locked set (the test tools come
 from locks/lists/_test_tools_py<ver>.txt, hash-checked); otherwise HOLD.
+With --only, the named parts are rebuilt, then every other installed part (it runs the new code too: editable installs)
+gets its import probe and warmup checks, with no rebuild; the NESTEGG-PARTS-ONLY line says which was which.
 Last line: NESTEGG-PARTS: PASS n | HOLD n, PASS n | FAIL n, HOLD n, PASS n (exit 0 / 2 / 1)
 """
 
@@ -899,11 +901,8 @@ def _build_env(rep: Report, part: dict, src: Path, envs: Path, env: Path, log: P
         for ln in (chk.stdout or chk.stderr).strip().splitlines():
             rep.row("FAIL", f"{name} pip check", ln)
         return False
-    for mod in part.get("must_import", []):  # a library the part reaches lazily (the probe may not see it in code)
-        r = subprocess.run([py, "-I", "-c", f"import {mod}"], env=local_env(), capture_output=True, text=True)
-        if r.returncode:
-            rep.row("FAIL", f"{name} import", f"{mod} does not import: {(r.stderr or '').strip().splitlines()[-1:]}")
-            return False
+    if not must_import(rep, part, py):
+        return False
     if not share_load(rep, part, py):
         return False
     try:  # how an installed program finds the install root (learning folders etc.): <env>/adastra.json, read-only for it
@@ -940,6 +939,11 @@ def _build_env(rep: Report, part: dict, src: Path, envs: Path, env: Path, log: P
                 "found" if shutil.which(prog) else "not on PATH (phase 1 installs it)")
     run([py, "-m", "pip", "freeze"], envs / "_logs" / f"{name}.freeze.txt")
     return env_ok
+
+
+def engine_runs(env: Path, se: dict, log: Path) -> bool:
+    exe = env_bin(env, se["check"][0])
+    return exe.exists() and run([exe, *se["check"][1:]], log) == 0
 
 
 def side_envs(rep: Report, part: dict, src: Path, envs: Path, log: Path, py: Path) -> None:
@@ -997,8 +1001,7 @@ def side_envs(rep: Report, part: dict, src: Path, envs: Path, log: Path, py: Pat
                 locked_install(env_python(env), lines, envs / "_logs" / f"_{se['name']}_cli.lock.txt", log):
             rep.row("FAIL", label, f"locked install failed (see {log})")
             return
-        exe = env_bin(env, se["check"][0])
-        ok = exe.exists() and run([exe, *se["check"][1:]], log) == 0
+        ok = engine_runs(env, se, log)
         st = list_status(lst)
         if not ok:
             rep.row("FAIL", label, f"{se['check'][0]} does not run ({len(lines)} locked packages, see {log})")
@@ -1043,6 +1046,12 @@ def runtime_side_env(repo: Path, part: dict) -> tuple[Path, dict] | None:
             if table:
                 return f, table
     return None
+
+
+def side_warmup(vpy: Path, worker: Path, response: Path, log: Path, allow_network: bool = False) -> bool:
+    """The spoke's own warmup, run by the side environment's Python. True when it exits 0."""
+    net = ["--allow-network"] if allow_network else []
+    return run([vpy, "-I", worker, "--op", "warmup", *net, "--response", response], log) == 0
 
 
 def build_runtime_side_env(rep: Report, part: dict, repo: Path, needs: tuple[Path, dict], log: Path) -> None:
@@ -1093,7 +1102,7 @@ def build_runtime_side_env(rep: Report, part: dict, repo: Path, needs: tuple[Pat
         return
     (new / "adastra.json").write_text(json.dumps({"built_by": "nestegg install_parts.py", "part": part["name"],
                                                   "from": str(req), "built": stamp}, indent=1) + "\n", encoding="utf-8")
-    if run([vpy, "-I", worker, "--op", "warmup", "--allow-network", "--response", new / "warmup_response.json"], log):
+    if not side_warmup(vpy, worker, new / "warmup_response.json", log, allow_network=True):
         rep.row("FAIL", label, f"built at {new} from {se['requirements']} (hash-checked) but its warmup failed (see {log}); "
                 f"not switched in{in_use}")
         return
@@ -1112,7 +1121,7 @@ def build_runtime_side_env(rep: Report, part: dict, repo: Path, needs: tuple[Pat
                 f"{part['name']} read), then run again. The new build is left at {new}{in_use}")
         return
     tpy = env_python(target)  # a venv moved to its final folder is checked again there before it counts
-    if run([tpy, "-I", worker, "--op", "warmup", "--response", target / "warmup_response.json"], log):
+    if not side_warmup(tpy, worker, target / "warmup_response.json", log):
         try:
             target.rename(new)
             if kept:
@@ -1174,6 +1183,15 @@ except Exception as exc:
     out["error"] = f"{type(exc).__name__}: {exc}"
 print(json.dumps(out))
 '''
+
+
+def must_import(rep: Report, part: dict, py: Path) -> bool:
+    for mod in part.get("must_import", []):  # a library the part reaches lazily (the probe may not see it in code)
+        r = subprocess.run([py, "-I", "-c", f"import {mod}"], env=local_env(), capture_output=True, text=True)
+        if r.returncode:
+            rep.row("FAIL", f"{part['name']} import", f"{mod} does not import: {(r.stderr or '').strip().splitlines()[-1:]}")
+            return False
+    return True
 
 
 def share_load(rep: Report, part: dict, py: Path) -> bool:
@@ -1937,6 +1955,14 @@ def spoke_pinned_folders(rep: Report, part: dict) -> None:
         rep.row("PASS", label, f"{len(entries)} pinned model folders under {base}, all {n} files match models_pinned.json")
 
 
+def spacy_pin_ok(py: Path, name: str, log: Path) -> bool:
+    """The installed spaCy model matches the pin in Obsidian's own code."""
+    chk = ("import sys, en_core_web_sm; from pathlib import Path; from obsidian.detect import PINNED_MODELS, model_sha256;"
+           "d = Path(en_core_web_sm.__file__).parent / sys.argv[1];"
+           "sys.exit(0 if model_sha256(d) == PINNED_MODELS[sys.argv[1]] else 3)")
+    return run([py, "-I", "-c", chk, name], log) == 0
+
+
 def models(rep: Report, part: dict, src: Path, repo: Path, envs: Path, py: Path, log: Path) -> None:
     saved_models(rep, part, envs)
     mdir = envs / "_models"
@@ -1985,10 +2011,7 @@ def models(rep: Report, part: dict, src: Path, repo: Path, envs: Path, py: Path,
                         "trying the original URL, hash-pinned")
             rc = run([py, "-m", "pip", "install", "--no-deps", "--no-index", local], log) if local else \
                 run([py, "-m", "pip", "install", "--no-deps", f"{m['wheel']}#sha256={m['wheel_sha256']}"], log)
-            chk = ("import sys, en_core_web_sm; from pathlib import Path; from obsidian.detect import PINNED_MODELS, model_sha256;"
-                   "d = Path(en_core_web_sm.__file__).parent / sys.argv[1];"
-                   "sys.exit(0 if model_sha256(d) == PINNED_MODELS[sys.argv[1]] else 3)")
-            ok = rc == 0 and run([py, "-I", "-c", chk, m["name"]], log) == 0
+            ok = rc == 0 and spacy_pin_ok(py, m["name"], log)
             rep.row("PASS" if ok else "FAIL", label, f"{m['name']} matches Obsidian's own pin" if ok else f"{m['name']} missing or does not match the pin (see {log})")
         else:
             rep.row("FAIL", label, f"unknown model step {step!r}")
@@ -2381,6 +2404,126 @@ def _volume_without_symlinks(root: Path) -> bool:
     return fetch_code.needs_safe_directory(root)
 
 
+# ---------------------------------------------------------------- -Only: the parts that were not named
+def installed_state(envs: Path, name: str) -> str:
+    """How build_part reads what is at <envs>/<name>: "verified" (passed its own verdict and probe), "legacy" (built
+    before that marker existed), "unfinished" (BUILDING only, or no marker at all), "set aside" (no environment, only
+    kept/failed copies beside it) or "absent" (never installed)."""
+    env = envs / name
+    if env.exists():
+        if (env / VERIFIED).is_file():
+            return "verified"
+        return "legacy" if (env / "adastra.json").is_file() and not (env / BUILDING).is_file() else "unfinished"
+    kinds = ("kept", "failed", "unfinished", "legacy")
+    return "set aside" if any(list(envs.glob(f"{name}.{k}-*")) for k in kinds) else "absent"
+
+
+def side_checks(rep: Report, part: dict, src: Path, envs: Path, log: Path) -> None:
+    """The side environments of a part that is not rebuilt: the engine still starts and the spoke's warmup still passes
+    with the current code, and the current code still asks for the versions that are installed."""
+    se = part.get("side_env")
+    if se:
+        label = f"{part['name']} engine"
+        lst = f"_{se['name']}_cli_py{se['python']}.txt"
+        own = read_engine_file(src / part["repo"] / se["engine_file"]) if se.get("engine_file") else None
+        if own is not None and own != read_list(LOCKS / "lists" / lst):
+            rep.row("FAIL", label, f"{se['engine_file']} in the current code no longer equals the list {lst} the engine "
+                    f"was built from; rebuild it (-Only {part['name']})")
+        elif not engine_runs(envs / f"_{se['name']}_cli", se, log):
+            rep.row("FAIL", label, f"{se['check'][0]} does not run (see {log})")
+    if part.get("spoke_side_env"):
+        label = f"{part['name']} side env"
+        needs = runtime_side_env(src / part["repo"], part)
+        if needs is None:
+            rep.row("FAIL", label, "the current code declares no [side_env] table, so its warmup could not run")
+            return
+        f, table = needs
+        target = Path(table["default_dir"]).expanduser()
+        vpy, req, worker = env_python(target), f.parent / table["requirements"], f.parent / table["worker"]
+        if not vpy.exists() or not req.is_file() or not worker.is_file():
+            rep.row("FAIL", label, f"warmup could not run: {vpy}, {req} and {worker} must all exist")
+            return
+        left_out = {n for n, pl in engine_markers(req).items() if pl == ("linux" if WIN else "win32")}
+        want = {n: v for n, v in (read_engine_file(req) or {}).items() if n not in left_out}
+        have_code = ("import importlib.metadata as m, json, re; print(json.dumps({re.sub(r'[-_.]+', '-', "
+                     "d.metadata['Name']).lower(): d.version for d in m.distributions()}))")
+        r = subprocess.run([str(vpy), "-I", "-c", have_code], env=local_env(), capture_output=True, text=True, check=False)
+        try:
+            have = json.loads(r.stdout.strip().splitlines()[-1])
+        except (IndexError, json.JSONDecodeError):
+            rep.row("FAIL", label, f"its installed packages could not be read: {(r.stderr or r.stdout)[-200:]}")
+            return
+        off = sorted(f"{n}=={v} (installed {have.get(n, 'nothing')})" for n, v in want.items() if have.get(n) != v)
+        if off or not want:
+            rep.row("FAIL", label, f"the current code's {table['requirements']} does not match what is installed: "
+                    f"{', '.join(off[:4]) or 'no exact pins in it'}; rebuild it (-Only {part['name']})")
+        elif not side_warmup(vpy, worker, envs / "_logs" / f"{part['name']}.warmup_response.json", log):
+            rep.row("FAIL", label, f"its warmup failed with the current code (see {log})")
+
+
+def recorded_reader(envs: Path, name: str) -> dict:
+    try:
+        doc = json.loads((envs / "reader_envs.json").read_text(encoding="utf-8"))
+        return next((e for e in doc.get("readers", []) if e.get("part") == name), {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def check_part(rep: Report, part: dict, src: Path, envs: Path, local: set[str]) -> dict | None:
+    """A part that is installed and NOT named in -Only now runs the new code (editable install), so its import probe and
+    warmup checks run against it. Nothing is rebuilt, installed or removed. Anything that breaks or cannot run is a FAIL
+    row. Returns the reader record entry to write (readers only)."""
+    name = part["name"]
+    env, repo = envs / name, src / part["repo"]
+    py, log = env_python(env), envs / "_logs" / f"{name}.check.log"
+    before, held = rep.fails, rep.holds
+    prior = recorded_reader(envs, name) if is_reader(part) else {}
+    was = prior.get("status_before_check") or prior.get("status")  # what its own build said, not an earlier check
+    entry = None
+    try:
+        if installed_state(envs, name) == "unfinished":
+            rep.row("FAIL", name, f"not checked: {env} is a build that did not finish")
+        elif not repo.is_dir():
+            rep.row("FAIL", name, f"not checked: source folder missing: {repo}")
+        elif not py.exists():
+            rep.row("FAIL", name, f"not checked: its Python is missing: {py}")
+        else:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            must_import(rep, part, py)
+            share_load(rep, part, py)
+            probe(rep, part, repo, py, local, log)
+            for m in part.get("models", []):
+                if m.get("step") == "spacy_model" and not spacy_pin_ok(py, m["name"], log):
+                    rep.row("FAIL", f"{name} model", f"{m['name']} does not match the current code's pin (see {log})")
+            side_checks(rep, part, src, envs, log)
+            if part.get("harness_from"):
+                harness(rep, part, envs, py, log)
+        if is_reader(part):
+            entry = reader_entry(rep, part, envs, "HOLD")
+            if entry["status"] != "FAIL":
+                host_selftest(rep, [entry], envs)
+                if str(entry["host_selftest"]).startswith("NOT_RUN"):
+                    rep.row("FAIL", f"{name} reader host", f"warmup check could not run: {entry['host_selftest']}")
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - closure() stops with SystemExit; a check that cannot run is never silent
+        rep.row("FAIL", name, f"the check could not run ({type(exc).__name__}: {exc})")
+    broke = rep.fails > before
+    if entry is not None:
+        entry["built_at"] = prior.get("built_at", entry["built_at"])
+        entry["status"] = "FAIL" if broke else was or "HOLD"  # a check never raises what the build said
+        if broke and was:
+            entry["status_before_check"] = was
+    done = "checked only (not rebuilt)"
+    if broke:
+        rep.row("FAIL", name, f"{done}: broken or not checkable with the current code (rows above); re-run with -Only {name}")
+    elif was == "FAIL":
+        rep.row("HOLD", name, f"{done}: its checks pass, but its own build ended FAIL and its reader record stays FAIL")
+    elif rep.holds == held:
+        rep.row("PASS", name, f"{done}: imports and warmup pass with the current code")
+    else:
+        rep.row("HOLD", name, f"{done}: see the HOLD rows above")
+    return entry
+
+
 def print_test_env_names(cfg: dict, part_name: str, out=None) -> int:
     """The names the installer installs in a part's locked test environment ON THIS MACHINE: the list passed through the
     same platform filtering (Linux-only packages dropped on Windows, Windows extras added) and the same hash check. Used
@@ -2480,18 +2623,54 @@ def main(argv: list[str] | None = None) -> int:
         if is_reader(p) and not a.dry_run:  # a failed build is recorded as FAIL, never left on its last good entry
             outcome = "FAIL" if rep.fails > f0 else "HOLD" if rep.holds > h0 else "PASS"
             readers.append(reader_entry(rep, p, a.envs, outcome))
+    checked_readers: list[dict] = []
+    modes: dict[str, list[str]] = {"rebuilt": [], "rebuild failed": [], "checked only": [], "check failed": [], "not installed": []}
+    if only:  # every other installed part now runs the new code too: check it, without rebuilding it
+        for p in parts:
+            bad = p["name"] in failed_parts
+            modes["rebuild failed" if bad else "rebuilt"].append(p["name"])
+            if not a.dry_run:
+                rep.row("INFO", p["name"], "rebuild FAILED (see its rows above)" if bad else "rebuilt")
+        for p in (p for p in cfg["parts"] if p["name"] not in only):
+            state = installed_state(a.envs, p["name"])
+            if state == "absent":
+                modes["not installed"].append(p["name"])
+                rep.row("INFO", p["name"], "not installed: nothing to check")
+                continue
+            f0, h0 = rep.fails, rep.holds
+            if state == "set aside":
+                rep.row("FAIL", p["name"], "not checked: only set-aside copies are left, no environment is in use")
+            elif a.dry_run:
+                rep.row("TODO", p["name"], "would be checked only (import probe and warmup), not rebuilt")
+                modes["checked only"].append(p["name"])
+                continue
+            else:
+                entry = check_part(rep, p, a.src, a.envs, set())
+                if entry:
+                    checked_readers.append(entry)
+            if rep.fails > f0:
+                modes["check failed"].append(p["name"])
+                failed_parts.append(p["name"])
+            else:
+                modes["checked only"].append(p["name"])
+                if rep.holds > h0:
+                    held_parts.append(p["name"])
     if not only:
         learning_folders(rep, cfg, a.root or a.envs.parent, a.dry_run)
     if readers:
         host_selftest(rep, readers, a.envs)
-        record = write_reader_envs(a.envs, readers)
-        rep.row("INFO", "reader record", f"{record}: {len(readers)} reader environments")
-        turn_on_reader_envs(rep, record, a.envs, parts, a.dry_run)
+    if readers or checked_readers:
+        record = write_reader_envs(a.envs, readers + checked_readers)
+        rep.row("INFO", "reader record", f"{record}: {len(readers) + len(checked_readers)} reader environments")
+        if readers:  # as before, only a run that built a reader may turn the setting on
+            turn_on_reader_envs(rep, record, a.envs, parts, a.dry_run)
     if not only or only & {"workbench", "reviewconsole"}:
         locutus_capture(rep, a.envs, INSTALL_ROOT["root"], a.dry_run)
     if HOME_GAPS:
         rep.row("FAIL", "home copy", f"{len(HOME_GAPS)} placed file(s) have no home copy (FAIL rows above, e.g. "
                                      f"{', '.join(HOME_GAPS[:3])}); free space on the home copy's drive and run again")
+    if only:
+        print("NESTEGG-PARTS-ONLY: " + "; ".join(f"{k} {len(v)}: {','.join(v) or 'none'}" for k, v in modes.items()))
     print(rerun_line(failed_parts, held_parts, rep.fails, a.envs, a.src))
     counts = f"HOLD {rep.holds}, PASS {rep.passes}"
     if rep.fails:

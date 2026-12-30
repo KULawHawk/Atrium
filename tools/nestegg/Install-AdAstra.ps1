@@ -9,7 +9,8 @@
 #   ... Install AdAstra.cmd -Src C:\dev                   (use clones already there: checked, never changed)
 #   ... Install AdAstra.cmd -NoDesktop                    (Start menu shortcuts only)
 #   ... Install AdAstra.cmd -Src C:\AdAstra\src -Only A,B (re-run only parts A and B into the same install, then
-#                                  phase 4; every other environment is reused, a rebuilt one is set aside, not deleted)
+#                                  phase 4; a rebuilt environment is set aside, not deleted. Every other installed part is
+#                                  checked, not rebuilt: its import probe and warmup run against the code now in -Src)
 #
 # It runs, in order, stopping at the first phase that FAILs (a HOLD carries on and is reported at the end):
 #   phase 1  Install-Prereqs.ps1   the Windows programs (Python 3.13, Git, GitHub CLI, Tesseract, Poppler, ...)
@@ -192,7 +193,7 @@ if ($missing) {
     $rc = $LASTEXITCODE
     if ($rc -eq 2) { $holds += 'phase 3 (parts)' }
     elseif ($rc -ne 0) { Done ("NESTEGG-INSTALL: FAIL - phase 3 exit {0} (see the FAIL rows above); phase 4 not started" -f $rc) 1 }
-    if ($Only -and -not $DryRun) { $holds += ("phase 3 (partial re-run of {0}; other parts not re-checked)" -f $Only); Write-Host "NOTE  a partial run never ends PASS: every other part keeps its result from the earlier full run (read that run's NESTEGG-PARTS RE-RUN line); a clean PASS needs a full run" }
+    if ($Only -and -not $DryRun) { $holds += ("phase 3 (partial re-run of {0}; other parts checked, not rebuilt)" -f $Only); Write-Host "NOTE  a partial run never ends PASS: every other part was checked, not rebuilt (see this run's NESTEGG-PARTS-ONLY line); a clean PASS needs a full run" }
 }
 
 $fin = Join-Path $here 'install_finish.py'
