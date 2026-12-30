@@ -554,9 +554,10 @@ def _test_env(rep: Report, part: dict, repo: Path, envs: Path, log: Path, done: 
         rep.row("HOLD", name, f"{done}; {status}; could not mark its test environment ({exc})")
         return None
     py = env_python(env)
-    if locked_install(py, lines, envs / "_logs" / f"{name}.{tag}env.txt", log) \
-            or run([py, "-m", "pip", "install", "--no-deps", *closure(repo, te["roots"])], log):
-        rep.row("FAIL", name, f"{done}; its locked test environment could not be installed (see {log})")
+    step, why = install_with_source(py, part["python"], lines, envs / "_logs" / f"{name}.{tag}env.txt",
+                                    closure(repo, te["roots"]), log)
+    if step:
+        rep.row("FAIL", name, f"{done}; its locked test environment could not be installed: {why} (see {log})")
         shutil.rmtree(env, ignore_errors=True)
         return None
     chk = subprocess.run([py, "-m", "pip", "check"], env=local_env(), capture_output=True, text=True)
@@ -712,13 +713,55 @@ def saved_wheelhouse(lines: list[str], wheelhouse: Path, log: Path, py: Path) ->
     return wheelhouse, found == len(req_lines) and found == len(want)
 
 
-def locked_install(py: Path, lines: list[str], lockfile: Path, log: Path) -> int:
+def locked_install(py: Path, lines: list[str], lockfile: Path, log: Path, no_isolation: bool = False) -> int:
+    """no_isolation: a source file in the list is built with the locked build tools already in the environment, so
+    pip fetches no build backend of its own (an isolated build would take one from the index, unhashed)."""
     if not lines:  # a part with no outside packages (an empty known-good list)
         return 0
     lockfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
     wh, complete = saved_wheelhouse(lines, lockfile.parent.parent / "_wheelhouse", log, py)
     extra = (["--no-index"] if complete else []) + (["--find-links", str(wh)] if wh else [])
+    if no_isolation:
+        extra = ["--no-build-isolation", *extra]
     return run([py, "-m", "pip", "install", "--require-hashes", "--no-deps", *extra, "-r", lockfile], log)
+
+
+# ---------------------------------------------------------------- building the parts' own source (SET-10/14)
+def build_tool_lines(python: str) -> tuple[list[str], list[str]]:
+    """The locked, hashed build tools for this Python (locks/lists/_build_tools_py<python>.txt): what every in-repo
+    pyproject's [build-system] requires (setuptools, wheel) plus packaging, which wheel needs."""
+    pins = read_list(LOCKS / "lists" / f"_build_tools_py{python}.txt")
+    if not pins:
+        return [], [f"no build tools list (locks/lists/_build_tools_py{python}.txt)"]
+    return lock_reqs(pins, CFG_LOCK, WIN, load_sums(WIN))
+
+
+def _line_pins(lines: list[str]) -> dict[str, str]:
+    return {_norm(ln.split("==", 1)[0]): ln.split("==", 1)[1].split()[0] for ln in lines if not ln.startswith("--")}
+
+
+def install_with_source(py: Path, python: str, lines: list[str], lockfile: Path, source: list[str],
+                        log: Path) -> tuple[str, str]:
+    """The locked build tools, then the locked list, then the parts' own source with NO build isolation and no index,
+    so nothing is fetched to build it. A build tool the list does not carry is removed again afterwards, so the
+    environment holds what its list declares. Returns (which step failed: "", "tools", "list", "source" or
+    "cleanup"; the detail)."""
+    tools, probs = build_tool_lines(python)
+    if probs:
+        return "tools", "the build tools are not locked: " + "; ".join(probs)
+    if locked_install(py, tools, lockfile.with_name(lockfile.stem + ".buildtools.txt"), log):
+        return "tools", "the locked build tools could not be installed"
+    if locked_install(py, lines, lockfile, log, no_isolation=True):
+        return "list", "locked install failed"
+    if run([py, "-m", "pip", "install", "--no-deps", "--no-index", "--no-build-isolation",
+            "--check-build-dependencies", *source], log):
+        return "source", "installing the part's own source failed"
+    have = _line_pins(lines)
+    wanted = _line_pins(tools)
+    extra = sorted(n for n in wanted if n not in have)
+    if extra and run([py, "-m", "pip", "uninstall", "-y", *extra], log):
+        return "cleanup", f"the build tools not in the part's list ({', '.join(extra)}) could not be removed"
+    return "", ", ".join(f"{n} {have.get(n, wanted[n])}" for n in sorted(wanted))
 
 
 # ---------------------------------------------------------------- what the code imports (for the probe)
@@ -905,15 +948,16 @@ def _build_env(rep: Report, part: dict, src: Path, envs: Path, env: Path, log: P
         rep.row("FAIL", name, f"could not create the environment (see {log})")
         return False
     py = env_python(env)
-    if locked_install(py, lines, envs / "_logs" / f"{name}.lock.txt", log):
-        rep.row("FAIL", name, f"locked install failed (see {log})")
-        return False
     args = closure(repo, part["roots"])
     for r in part.get("add_repos", []):
         args += ["-e", str(src / r)]
-    if run([py, "-m", "pip", "install", "--no-deps", *args], log):
-        rep.row("FAIL", name, f"installing the part's own source failed (see {log})")
+    step, why = install_with_source(py, part["python"], lines, envs / "_logs" / f"{name}.lock.txt", args, log)
+    if step:
+        if step != "list":
+            rep.row("FAIL", f"{name} build tools", f"{why} (see {log})")
+        rep.row("FAIL", name, f"{why} (see {log})")
         return False
+    build_tools_used = why
     if not model_wheels_before_check(rep, part, envs, py, log):
         return False
     chk = subprocess.run([py, "-m", "pip", "check"], env=local_env(), capture_output=True, text=True)
@@ -946,7 +990,8 @@ def _build_env(rep: Report, part: dict, src: Path, envs: Path, env: Path, log: P
     else:
         own_tests(rep, part, repo, py, envs, log, done, status)
     env_ok = rep.fails == core
-    rep.row("INFO", f"{name} build tools", "pip fetches the build backend for the part's own source (e.g. setuptools) at install time; not locked yet")
+    rep.row("PASS", f"{name} build tools", f"own source built with the locked, hash-checked build tools "
+                                           f"({build_tools_used}), no build isolation, no index")
     before_side = rep.fails
     side_envs(rep, part, src, envs, log, py)
     before_models = rep.fails
@@ -1077,6 +1122,49 @@ def runtime_side_env(repo: Path, part: dict) -> tuple[Path, dict] | None:
     return None
 
 
+def platform_pins(path: Path, win: bool) -> dict[str, str]:
+    """Exact pins of a pip requirements file that apply on this platform. Only `; sys_platform == "linux"/"win32"`
+    markers are read; any other marker is a ValueError (never guessed)."""
+    out: dict[str, str] = {}
+    mine = "win32" if win else "linux"
+    for ln in path.read_text(encoding="utf-8").splitlines():
+        ln = ln.strip()
+        if not ln or ln.startswith(("#", "-")) or "==" not in ln:
+            continue
+        req = ln.rstrip("\\").split("--hash")[0].strip()
+        req, _, mk = req.partition(";")
+        if mk.strip():
+            m = re.fullmatch(r"""sys_platform\s*==\s*["'](linux|win32)["']""", mk.strip())
+            if not m:
+                raise ValueError(f"{path.name}: marker not understood: {mk.strip()}")
+            if m.group(1) != mine:
+                continue
+        n, v = req.split("==", 1)
+        out[_norm(n.split("[")[0])] = v.strip()
+    return out
+
+
+def side_list_problem(part: dict, req: Path, win: bool) -> str | None:
+    """The side environment is built from the spoke's requirements file; the saved list is what Atrium declares for
+    it. They must name the same versions on this platform, or the row says which differ."""
+    lst = f"{part['name']}_side_py{part['spoke_side_env']['python']}.txt"
+    path = LOCKS / "lists" / lst
+    if not path.is_file():
+        return f"no saved list (locks/lists/{lst})"
+    try:
+        declared, installed = platform_pins(path, win), platform_pins(req, win)
+    except ValueError as exc:
+        return str(exc)
+    if win:  # the same Windows-only additions lock_reqs makes to the Linux-measured lists (colorama for tqdm)
+        for n, x in CFG_LOCK.get("lock", {}).get("windows_extras", {}).items():
+            if n not in declared and any(t in declared for t in x["when"]):
+                declared[n] = x["version"]
+    if declared == installed:
+        return None
+    return (f"{req.name} and the saved list {lst} disagree on {'Windows' if win else 'Linux'}: "
+            f"{sorted(set(declared.items()) ^ set(installed.items()))[:6]}")
+
+
 def side_warmup(vpy: Path, worker: Path, response: Path, log: Path, allow_network: bool = False) -> bool:
     """The spoke's own warmup, run by the side environment's Python. True when it exits 0."""
     net = ["--allow-network"] if allow_network else []
@@ -1106,6 +1194,9 @@ def build_runtime_side_env(rep: Report, part: dict, repo: Path, needs: tuple[Pat
                     "deletes it")
     if not req.is_file():
         rep.row("FAIL", label, f"{f.name} names {se['requirements']}, which is not in {f.parent}")
+        return
+    if problem := side_list_problem(part, req, WIN):
+        rep.row("FAIL", f"{label} not locked", problem)
         return
     if target.exists() and not (target / "adastra.json").is_file():
         rep.row("FAIL", label, f"{target} already exists and was not built by this installer, so it is not reused or "

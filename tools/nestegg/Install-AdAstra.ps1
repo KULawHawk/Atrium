@@ -8,9 +8,8 @@
 #   ... Install AdAstra.cmd -Bundle D:\AdAstra-RC-1       (the code from an offline bundle instead of GitHub)
 #   ... Install AdAstra.cmd -Src C:\dev                   (use clones already there: checked, never changed)
 #   ... Install AdAstra.cmd -NoDesktop                    (Start menu shortcuts only)
-#   ... Install AdAstra.cmd -Src C:\AdAstra\src -Only A,B (re-run only parts A and B into the same install, then
-#                                  phase 4; a rebuilt environment is set aside, not deleted. Every other installed part is
-#                                  checked, not rebuilt: its import probe and warmup run against the code now in -Src)
+#   ... Install AdAstra.cmd -Src C:\AdAstra\src -Only A,B (rebuild only A and B, then phase 4; an old environment is set
+#                                  aside, not deleted; every other part is checked, not rebuilt, against the code in -Src)
 #
 # It runs, in order, stopping at the first phase that FAILs (a HOLD carries on and is reported at the end):
 #   phase 1  Install-Prereqs.ps1   the Windows programs (Python 3.13, Git, GitHub CLI, Tesseract, Poppler, ...)
@@ -37,12 +36,9 @@ param(
     [switch]$NoDesktop,
     [string]$Only = '',
     [switch]$DryRun,
-    # Anything not matched to a named option lands here (no option takes a value by position), so it can be refused below.
-    [Parameter(ValueFromRemainingArguments = $true)][string[]]$UnknownArgs
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$UnknownArgs   # nothing binds by position; leftovers land here
 )
-# An option this script does not know, or a stray word, is refused before anything runs. Without this a mistyped option
-# (an old kit's -Only) silently became a full install, and a stray word ("-Only workbench reviewconsole", a space for a
-# comma) silently became -InstallRoot reviewconsole by position (Reviewer L + R3b, 12/30).
+# An unknown option or a stray word ("-Only a b", a space for a comma) is refused before anything runs (Reviewer L + R3b, 12/30).
 if ($UnknownArgs -and $UnknownArgs.Count -gt 0) {
     Write-Host ("NESTEGG-INSTALL: FAIL - unknown option(s) or stray word(s): {0}. Known: -InstallRoot -Src -Bundle -ReadersOn -Customized -NoDesktop -Only -DryRun (each value after its own option; -Only lists parts with commas, no spaces); nothing was done." -f ($UnknownArgs -join ' '))
     exit 1

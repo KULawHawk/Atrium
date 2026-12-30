@@ -124,6 +124,7 @@ class Rig:
         self.write_parts()
         for n in [*names, "Never"]:
             (locks / "lists" / f"{n}_py{PY}.txt").write_text("", encoding="utf-8")
+        (locks / "lists" / f"D_side_py{PY}.txt").write_text("somepkg==1.0\n", encoding="utf-8")  # = the spoke's side list
         (locks / "LIST_STATUS.txt").write_text("".join(f"{n}_py{PY}.txt: empty on purpose\n" for n in [*names, "Never"]), encoding="utf-8")
         for f in ("SHA256SUMS_win_amd64.txt", "SHA256SUMS_linux_x86_64.txt", "SHA256SUMS_linux_aarch64.txt", "SHA256SUMS_sdist.txt"):
             (locks / f).write_text("", encoding="utf-8")
@@ -132,6 +133,7 @@ class Rig:
         monkeypatch.setattr(m, "base_python", lambda v: [sys.executable])
         monkeypatch.setattr(m, "has_nvidia", lambda: False)
         monkeypatch.setattr(m, "locutus_capture", lambda *a, **k: None)  # it writes a key into the real home folder
+        monkeypatch.setattr(m, "build_tool_lines", lambda python: ([], []))  # locked build tools are tested in test_nestegg_parts
         real_run = m.run
         self.installs: list[str] = []
 
