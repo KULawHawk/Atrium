@@ -336,10 +336,12 @@ def module_problem(lay: Layout, part: str, module: str) -> str | None:
     if not lay.start_screen.is_file():
         return f"{lay.start_screen} is missing"
     probe = f"import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('{module}') else 3)"
-    try:
-        r = subprocess.run([str(py), "-I", "-c", probe], env=ip.local_env(), capture_output=True, text=True, timeout=300)
+    try:  # progress hang guard, not a wall clock (RUN-3)
+        ended, r = run_guarded(lay, f"module check {part}", [str(py), "-I", "-c", probe], ip.local_env(), SMOKE_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError) as exc:
         return f"{py} could not be asked for the module {module} ({type(exc).__name__}: {exc})"
+    if not ended:
+        return f"{py} made no progress for {SMOKE_TIMEOUT_S}s while asked for the module {module}: stopped by the hang guard"
     if r.returncode != 0:
         return f"the module {module} is not installed in the {part} environment (exit {r.returncode}) {r.stderr.strip()[-200:]}".rstrip()
     return None
@@ -378,7 +380,7 @@ def launchers(rep: Report, lay: Layout, dry: bool) -> dict[str, Path]:
         if module:
             body += [f'if not exist "{SCORER_FOLDER}" mkdir "{SCORER_FOLDER}"',
                      f'cd /d "{SCORER_FOLDER}" || (echo The folder "{SCORER_FOLDER}" could not be opened. & pause & exit /b 1)',
-                     f'start "" "{exe}" -I "{lay.start_screen}" --module {module} --log "{lay.root / "logs" / "scorer_start.log"}"']
+                     f'start "" "{exe}" -I -X utf8 "{lay.start_screen}" --module {module} --log "{lay.root / "logs" / "scorer_start.log"}"']
         else:
             body.append(f'start "" "{exe}" %*')
         try:
@@ -685,8 +687,8 @@ def scorer_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIM
         env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
     log = Path(tempfile.gettempdir()) / f"adastra-scorer-check-{os.getpid()}.log"  # written only on failure
     t0 = time.monotonic()
-    ended, r = run_guarded(lay, label, [str(py), "-I", str(lay.start_screen), "--module", SCORER_MODULE,
-                                        "--log", str(log), "--check", "--require-true", "CONCLAVE_AVAILABLE",
+    ended, r = run_guarded(lay, label, [str(py), "-I", "-X", "utf8", str(lay.start_screen), "--module", SCORER_MODULE,
+                                        "--log", str(log), "--check", "--require-true", "CONCLAVE_AVAILABLE", "--require-true", "SEQUOIA_AVAILABLE",
                                         "--require-none", "CONCLAVE_LOAD_ERROR"], env, timeout, cwd=tempfile.gettempdir())
     if not ended:
         rep.row("FAIL", label, f"the Scorer made no progress (no output, no CPU) for {timeout}s: stopped by the hang guard")

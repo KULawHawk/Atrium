@@ -91,8 +91,8 @@ def check(module: str, require_true: tuple[str, ...] = (), require_none: tuple[s
     if not any(shown):
         raise RuntimeError(f"{module} ran but showed no window")
     for name in require_true:
-        if getattr(mod, name, True) is False:
-            raise RuntimeError(f"the window opened but {module}.{name} is False")
+        if getattr(mod, name, None) is not True:
+            raise RuntimeError(f"the window opened but {module}.{name} is {getattr(mod, name, 'missing')}, not True")
     for name in require_none:
         if getattr(mod, name, None) is not None:
             raise RuntimeError(f"the window opened but {module}.{name}: {getattr(mod, name)}")
@@ -111,6 +111,15 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("stdout", "stderr"):
         if getattr(sys, name) is None:
             setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+    if not a.check:  # an exception in a Qt callback after the event loop starts never reaches the except below
+        def after_start(etype, value, tb) -> None:
+            if issubclass(etype, KeyboardInterrupt):
+                return sys.__excepthook__(etype, value, tb)
+            problem = write_log(a.log, a.module, "".join(traceback.format_exception(etype, value, tb)))
+            screen = SCREEN_NAMES.get(a.module, a.module)
+            where = f"Details are in:\n{a.log}" if problem is None else f"The log {a.log} could not be written ({problem})."
+            message_box(screen, f"{screen} hit an error.\n\n{where}")
+        sys.excepthook = after_start
     try:
         return check(a.module, a.require_true, a.require_none) if a.check else run(a.module)
     except KeyboardInterrupt:

@@ -115,9 +115,9 @@ REQUIRE = ("--require-true", "CONCLAVE_AVAILABLE", "--require-none", "CONCLAVE_L
 
 @pytest.mark.parametrize("name,flags,code,needle", [
     ("scr_flag_false", "CONCLAVE_AVAILABLE = False", 1, "CONCLAVE_AVAILABLE is False"),
-    ("scr_error", "CONCLAVE_LOAD_ERROR = 'no module named conclave'", 1, "no module named conclave"),
+    ("scr_error", "CONCLAVE_AVAILABLE = True\nCONCLAVE_LOAD_ERROR = 'no module named conclave'", 1, "no module named conclave"),
     ("scr_loaded", "CONCLAVE_AVAILABLE = True\nCONCLAVE_LOAD_ERROR = None", 0, ""),
-    ("scr_without_flags", "", 0, ""),
+    ("scr_without_flags", "", 1, "CONCLAVE_AVAILABLE is missing"),
 ])
 def test_check_fails_a_window_over_an_engine_that_did_not_load(tmp_path, qt, name, flags, code, needle) -> None:
     r, log = _check(tmp_path, name, flags + "\n" + QT_SCREEN.format(show="w.show()"), *REQUIRE)
@@ -130,3 +130,33 @@ def test_normal_mode_ignores_the_require_flags(box) -> None:
     (tmp / "scr_flagged.py").write_text("CONCLAVE_AVAILABLE = False\n", encoding="utf-8")
     assert m.main(["--module", "scr_flagged", "--log", str(tmp / "x.log"), *REQUIRE]) == 0
     assert calls == []
+
+
+SCORER = ("--require-true", "CONCLAVE_AVAILABLE", "--require-true", "SEQUOIA_AVAILABLE")
+
+
+@pytest.mark.parametrize("name,flags,needle", [
+    ("scr_no_sequoia", "CONCLAVE_AVAILABLE = True", "SEQUOIA_AVAILABLE is missing"),
+    ("scr_sequoia_false", "CONCLAVE_AVAILABLE = True\nSEQUOIA_AVAILABLE = False", "SEQUOIA_AVAILABLE is False"),
+])
+def test_check_fails_without_sequoia(tmp_path, qt, name, flags, needle) -> None:
+    r, log = _check(tmp_path, name, flags + "\n" + QT_SCREEN.format(show="w.show()"), *SCORER)
+    assert r.returncode == 1 and needle in r.stderr, r.stderr
+    assert log.exists()
+
+
+def test_check_passes_with_both_engines(tmp_path, qt) -> None:
+    r, log = _check(tmp_path, "scr_both", "CONCLAVE_AVAILABLE = True\nSEQUOIA_AVAILABLE = True\n" + QT_SCREEN.format(show="w.show()"), *SCORER)
+    assert r.returncode == 0 and not log.exists(), r.stderr
+
+
+def test_an_error_after_the_screen_started_is_logged_and_shown(box, monkeypatch) -> None:
+    """N3 (R3b #215): an exception in a Qt callback reaches sys.excepthook, not main()'s except."""
+    m, calls, tmp = box
+    (tmp / "scr_later.py").write_text("import sys\nif __name__ == '__main__':\n    sys.excepthook(ValueError, ValueError('late'), None)\n",
+                                      encoding="utf-8")
+    monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
+    log = tmp / "logs" / "s.log"
+    assert m.main(["--module", "scr_later", "--log", str(log)]) == 0
+    assert "ValueError: late" in log.read_text(encoding="utf-8")
+    assert len(calls) == 1 and "hit an error" in calls[0][1] and str(log) in calls[0][1]

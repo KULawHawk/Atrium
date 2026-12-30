@@ -753,7 +753,7 @@ def test_scorer_launcher_content_and_the_other_two_unchanged(inst, capsys) -> No
         'if not exist "%USERPROFILE%\\AdAstra Scorer" mkdir "%USERPROFILE%\\AdAstra Scorer"',
         'cd /d "%USERPROFILE%\\AdAstra Scorer" || (echo The folder "%USERPROFILE%\\AdAstra Scorer" could not be opened. '
         "& pause & exit /b 1)",
-        f'start "" "{pyw}" -I "{lay.start_screen}" --module integration_gui --log "{lay.root / "logs" / "scorer_start.log"}"']
+        f'start "" "{pyw}" -I -X utf8 "{lay.start_screen}" --module integration_gui --log "{lay.root / "logs" / "scorer_start.log"}"']
     for part, script, cmd in (("workbench", "conclave-workbench", "Open Workbench.cmd"),
                               ("reviewconsole", "conclave-review-gui", "Open Review Console.cmd")):
         got = (lay.bin / cmd).read_bytes().decode("ascii").split("\r\n")[:-1]
@@ -788,3 +788,37 @@ def test_scorer_startup_failure_is_a_fail_with_the_output(inst, monkeypatch, cap
     rc = m.main(["finish", "--root", str(lay.root)])
     out = capsys.readouterr().out
     assert rc == 1 and "FAIL  scorer start-up" in out and "exited 1: boom from the scorer" in out
+
+
+def test_scorer_check_argv_requires_both_engines(inst, monkeypatch, capsys) -> None:
+    m, lay, settings, shell, tmp = inst
+    seen = []
+
+    def fake(lay_, label, argv, env, timeout, cwd=None):
+        seen.append(argv)
+        return True, subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(m, "run_guarded", fake)
+    rep = m.Report()
+    m.scorer_startup(rep, lay, False)
+    assert rep.fails == 0 and len(seen) == 1
+    pairs = list(zip(seen[0], seen[0][1:]))
+    assert ("--require-true", "CONCLAVE_AVAILABLE") in pairs and ("--require-true", "SEQUOIA_AVAILABLE") in pairs
+
+
+def test_scorer_startup_hang_is_a_fail(inst, monkeypatch, capsys) -> None:
+    """N1 (R3b #215): the hang guard stopping the check is one FAIL row, never a PASS."""
+    m, lay, settings, shell, tmp = inst
+    monkeypatch.setattr(m, "run_guarded", lambda *a, **k: (False, subprocess.CompletedProcess([], -9, "", "")))
+    rep = m.Report()
+    m.scorer_startup(rep, lay, False)
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and "stopped by the hang guard" in out and "PASS  scorer start-up" not in out, out
+
+
+def test_module_check_hang_is_a_fail(inst, monkeypatch) -> None:
+    """N2 (R3b #215): the module probe runs under the progress hang guard, not a wall clock; a stop is a FAIL reason."""
+    m, lay, settings, shell, tmp = inst
+    monkeypatch.setattr(m, "run_guarded", lambda *a, **k: (False, subprocess.CompletedProcess([], -9, "", "")))
+    why = m.module_problem(lay, "sequoia_bridge", "integration_gui")
+    assert why and "stopped by the hang guard" in why
