@@ -335,6 +335,18 @@ function Check-TesseractData([string]$Dir) {
     $langs = & (Join-Path $Dir 'tesseract.exe') --list-langs 2>&1 | ForEach-Object { "$_".Trim() }
     if ($langs -contains 'eng') { Row 'PASS' 'Tesseract eng data' 'present (TableSurgeon and OcrTesseract refuse to run without it)' }
     else { Row 'FAIL' 'Tesseract eng data' 'missing: tesseract --list-langs has no eng; TableSurgeon (lens 0.2.4) and OcrTesseract refuse to run without it' }
+    $pin = Get-ProgramPin 'tesseract_dir'   # the data files and their sha256 are pinned in programs_pinned.json only
+    if ($pin -is [string]) { Row 'FAIL' 'Tesseract data pins' "$pin; the data files were not checked"; return }
+    $files = @(if ($pin.contained_files) { $pin.contained_files.PSObject.Properties })
+    if ($files.Count -eq 0) { Row 'FAIL' 'Tesseract data pins' 'programs_pinned.json tesseract_dir lists no contained_files; the data files were not checked'; return }
+    foreach ($f in $files) {
+        $path = Join-Path $Dir $f.Name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Row 'FAIL' 'Tesseract data file' "$($f.Name) is missing under $Dir"; continue }
+        try { $got = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower() }
+        catch { Row 'FAIL' 'Tesseract data file' "$($f.Name) could not be read ($($_.Exception.Message))"; continue }
+        if ($got -ne $f.Value.sha256) { Row 'FAIL' 'Tesseract data file' "$($f.Name) sha256 $got is not the pinned $($f.Value.sha256); left as it is" }
+        else { Row 'PASS' 'Tesseract data file' "$($f.Name) matches its pinned sha256" }
+    }
 }
 function Ensure-Tesseract {
     $kept = Join-Path $InstallRoot ".adastra\kept\tesseract\$TessSetupName"

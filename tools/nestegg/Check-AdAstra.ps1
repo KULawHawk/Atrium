@@ -131,6 +131,20 @@ $git = Try-Cmd 'git' @('--version')
 if ($git) { Row 'PASS' 'Git' $git } else { Row 'GAP' 'Git' 'not found; installer adds it (one Windows security box, the person clicks it)' }
 
 # --- Tesseract -------------------------------------------------------------------------------
+function Check-TesseractFiles([string]$Dir, [string]$PinFile) {
+    # Read-only: every data file programs_pinned.json lists for Tesseract must be there with its pinned sha256.
+    try { $files = @((Get-Content -LiteralPath $PinFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json).programs.tesseract_dir.contained_files.PSObject.Properties | Where-Object { $_ }) }
+    catch { $files = @() }
+    if ($files.Count -eq 0) { Row 'GAP' 'Tesseract data pins' "no tesseract_dir.contained_files could be read from $PinFile; the data files were not checked"; return }
+    foreach ($f in $files) {
+        $path = Join-Path $Dir $f.Name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Row 'GAP' 'Tesseract data file' "$($f.Name) is missing under $Dir"; continue }
+        try { $got = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower() }
+        catch { Row 'GAP' 'Tesseract data file' "$($f.Name) could not be read ($($_.Exception.Message))"; continue }
+        if ($got -ne $f.Value.sha256) { Row 'GAP' 'Tesseract data file' "$($f.Name) sha256 $got is not the pinned $($f.Value.sha256)" }
+        else { Row 'PASS' 'Tesseract data file' "$($f.Name) matches its pinned sha256" }
+    }
+}
 $tessDir = $env:CONCLAVE_TESSERACT_DIR
 if (-not $tessDir) { $tessDir = 'C:\Program Files\Tesseract-OCR' }
 $tessExe = Join-Path $tessDir 'tesseract.exe'
@@ -143,6 +157,8 @@ if (Test-Path -LiteralPath $tessExe) {
     if ($tv -match '^tesseract\s+v?\d+\.\d+') { Row 'PASS' 'Tesseract' ("{0} (on PATH: {1})" -f $tv, (Get-Command tesseract).Source) }
     else { Row 'GAP' 'Tesseract' ("tesseract on PATH ({0}) did not print a tesseract version line to '--version' (a broken or incomplete install)" -f (Get-Command tesseract).Source) }
 } else { Row 'GAP' 'Tesseract' 'not found; installer adds it (one Windows security box)' }
+$tessFolder = if (Test-Path -LiteralPath $tessExe) { $tessDir } else { $c = Get-Command tesseract -ErrorAction SilentlyContinue; if ($c) { Split-Path -Parent $c.Source } }
+if ($tessFolder) { Check-TesseractFiles $tessFolder (Join-Path $PSScriptRoot 'programs_pinned.json') }
 
 function Find-FirstFile([string[]]$Roots, [string]$Name) {
     # Expand each root's wildcard first (only folders that exist), then search inside each one, bounded. Never

@@ -423,6 +423,29 @@ def test_no_test_env_is_left_when_the_share_env_cannot_be_built(tmp_path, monkey
     assert not (envs / "P-test").exists() and not (envs / "P-share-test").exists()
 
 
+@pytest.mark.parametrize("case", ["bad also_runs entry", "no tests folder", "test tools not installed"])
+def test_no_test_env_is_left_when_the_tests_cannot_be_run(tmp_path, monkeypatch, capsys, case) -> None:
+    m = _mod()
+    part = {"name": "P", "roots": ["spoke"], "python": "3.13", "test_env": {"list": "x.txt", "roots": []}}
+    if case != "no tests folder":
+        (tmp_path / "spoke" / "tests").mkdir(parents=True)
+    if case == "bad also_runs entry":
+        part["also_runs"] = {"other": "why"}
+    envs = tmp_path / "envs"
+
+    def test_env(*a, **k):
+        (envs / "P-test").mkdir(parents=True)
+        (envs / "P-test" / m.TEST_ENV_MARK).write_text("{}")
+        return Path("py")
+
+    monkeypatch.setattr(m, "_test_env", test_env)
+    monkeypatch.setattr(m, "locked_install", lambda *a, **k: 1 if case == "test tools not installed" else 0)
+    rep = m.Report()
+    m.own_tests(rep, part, tmp_path, Path("main_py"), envs, envs / "_logs" / "d.txt", "built", "status")
+    assert rep.fails + rep.holds == 1 and rep.passes == 0, capsys.readouterr().out
+    assert not (envs / "P-test").exists()
+
+
 def test_workbench_run_button_points_at_the_harness_env(tmp_path, monkeypatch, capsys) -> None:
     import subprocess
     m = _mod()
