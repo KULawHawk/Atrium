@@ -3260,6 +3260,7 @@ def test_every_list_with_a_source_package_is_installed_where_the_build_tools_are
     sdists = {m._dist_ver(ln.split()[1]) for ln in (LOCKS / "SHA256SUMS_sdist.txt").read_text(encoding="utf-8").splitlines()}
     with_tools = {f"{p['name']}_py{p['python']}.txt" for p in PARTS["parts"]}
     with_tools |= {p["test_env"]["list"] for p in PARTS["parts"] if p.get("test_env")}
+    with_tools |= {p["share_test_env"]["list"] for p in PARTS["parts"] if p.get("share_test_env")}  # same installer path
     with_tools |= {"votingengine_beta_py3.13.txt"}
     for f in (LOCKS / "lists").iterdir():
         if f.name not in with_tools:
