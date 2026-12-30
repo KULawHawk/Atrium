@@ -149,6 +149,7 @@ def test_real_manifest_destinations_follow_the_installer(tmp_path: Path, monkeyp
 _PY = """#!/bin/sh
 case "$*" in
   *saved_copies.py*reusable*) echo called >> "$FAKE_CALLS"; [ -n "$FAKE_REUSE_FAIL" ] && exit 1
+      [ -n "$FAKE_REUSE" ] && { echo "$FAKE_REUSE"; exit 0; }
       exec "$FAKE_PYTHON" -I "$(dirname "$FAKE_SC")/saved_copies.py" reusable "$FAKE_ROOT" ;;
   *saved_copies.py*held*) echo "${FAKE_HELD:-0}" ;;
   *fetch_code.py*) echo "PASS  code                           five repos"; mkdir -p "$FAKE_SRC/Conclave" "$FAKE_SRC/locutus" "$FAKE_SRC/sequoia" "$FAKE_SRC/obsidian" "$FAKE_SRC/atrium" ;;
@@ -239,3 +240,22 @@ def test_gate_keeps_the_5_gb_floor_and_hashes_only_when_short(kit: Kit, tmp_path
     assert r.returncode == 0 and not called and "already in place" not in r.stdout, r.stdout + r.stderr
     r, called = _gate(kit, tmp_path, 114.2)
     assert r.returncode == 0 and called, r.stdout + r.stderr
+
+
+def _claim(gb: float) -> str:
+    return f"REUSABLE {int(gb * GB) + 1} 3"  # +1 byte so the floor to 0.1 GB gives back gb
+
+
+@pytest.mark.parametrize(("free", "passes"), [(60, True), (50, False)])
+def test_gate_caps_the_credit_at_the_measured_models(kit: Kit, tmp_path: Path, free: int, passes: bool) -> None:
+    r, called = _gate(kit, tmp_path, free, FAKE_REUSE=_claim(100))
+    assert called and (r.returncode == 0) is passes, r.stdout + r.stderr
+    assert (f"disk: {free} GB free + 59.1 GB already in place (3 files, sha256 checked; capped at 59.1 GB, the "
+            f"measured models) = {free + 59.1:g}; need 115") in r.stdout
+
+
+@pytest.mark.parametrize("gb", [59.0, 59.1])
+def test_gate_leaves_a_credit_up_to_the_cap_unchanged(kit: Kit, tmp_path: Path, gb: float) -> None:
+    r, _ = _gate(kit, tmp_path, 60, FAKE_REUSE=_claim(gb))
+    assert r.returncode == 0 and "capped" not in r.stdout, r.stdout + r.stderr
+    assert f"+ {gb:g} GB already in place (3 files, sha256 checked) = {60 + gb:g}; need 115" in r.stdout

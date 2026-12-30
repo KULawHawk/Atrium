@@ -131,6 +131,7 @@ trap { Done ("NESTEGG-INSTALL: FAIL - unexpected error: {0}" -f $_.Exception.Mes
 # wheels 8.1 GB measured, 37 environments 32-45 GB estimated from wheel sizes, the home copy linked to the same
 # bytes) less what this install folder already holds, so a resumed run is not refused for parts it already has.
 $Phase3WorstGB = 115
+$ModelsMeasuredGB = 59.1   # B2: the most the model credit may be, so it never covers environment or wheel bytes
 function Free-GB {
     $qual = Split-Path -Qualifier $InstallRoot
     $d = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='{0}'" -f $qual)
@@ -161,8 +162,10 @@ function Need-Free([string]$Phase, [double]$NeedGB, [switch]$CreditModels) {
         Write-Host ("INFO  free space before {0}: {1} GB free, under {2}; hashing the model files already in place (this can take several minutes)" -f $Phase, $free, $NeedGB)
         $found = Reusable
         $credit = [math]::Floor($found[0] / 1GB * 10) / 10   # rounded down
+        $capped = ''
+        if ($credit -gt $ModelsMeasuredGB) { $credit = $ModelsMeasuredGB; $capped = "; capped at $ModelsMeasuredGB GB, the measured models" }
         $sum = [math]::Round($free + $credit, 1)
-        $row = "disk: {0} GB free + {1} GB already in place ({2} files, sha256 checked) = {3}; need {4}" -f $free, $credit, $found[1], $sum, $NeedGB
+        $row = "disk: {0} GB free + {1} GB already in place ({2} files, sha256 checked{5}) = {3}; need {4}" -f $free, $credit, $found[1], $sum, $NeedGB, $capped
         if ($sum -ge $NeedGB) {
             Write-Host "PASS  $row"
             if ($null -ne $script:resultRows) { $script:resultRows.Add("PASS  $row") }
