@@ -481,7 +481,8 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
     runs = [(py, d, [f"--ignore={t}" for t in apart if d == dirs[0]] + ["tests"]) for d in dirs]
     if apart:
         share_py = _test_env(rep, part, repo, envs, log, done, status, te=share, tag="share-test")
-        if share_py is None:
+        if share_py is None:  # nothing runs, so the main test env made above goes too (_test_env clears its own failures)
+            _drop_test_env(rep, name, envs, name)
             return
         runs.append((share_py, dirs[0], apart))
     own = read_list(LOCKS / "lists" / f"{name}_py{part['python']}.txt") or {}
@@ -2538,6 +2539,7 @@ def installed_state(envs: Path, name: str) -> str:
 
 
 BUILT_FROM: dict[str, dict[str, str]] = {}  # this run's builds, written into each part's VERIFIED marker
+TORCH_BUILD = {"cuda": False}  # this run's CPU/CUDA choice (has_nvidia), set by main
 
 
 def _digest(*chunks: bytes) -> str:
@@ -2554,7 +2556,8 @@ def _bytes_of(path: Path) -> bytes:
 def built_from(part: dict, src: Path) -> dict[str, str]:
     """A sha256 of each thing a part's environments and models are built from, as the code and kit ask for it NOW:
     "package list" (its locked list file), "in-repo closure" (the source folders installed and what their pyprojects
-    declare), "side list" (side environments) and "models" (model steps, pins and the reader's own fetch scripts)."""
+    declare), "side list" (side environments), "models" (model steps, pins and the reader's own fetch scripts),
+    "hash files" (this machine type's SHA256SUMS files) and "torch build" (CPU or CUDA)."""
     repo = src / part["repo"]
     out = {"package list": _digest(_bytes_of(LOCKS / "lists" / f"{part['name']}_py{part['python']}.txt"))}
     dirs = [a for a in closure(repo, part["roots"]) if a != "-e"] + [str(src / r) for r in part.get("add_repos", [])]
@@ -2567,6 +2570,8 @@ def built_from(part: dict, src: Path) -> dict[str, str]:
         asked = {k: proj.get(k) for k in ("dependencies", "optional-dependencies", "entry-points", "scripts", "gui-scripts")}
         chunks.append(json.dumps([folder.relative_to(src).as_posix(), extras, asked], sort_keys=True).encode())
     out["in-repo closure"] = _digest(*sorted(chunks))
+    out["hash files"] = _digest(*(_bytes_of(LOCKS / f) for f in (*SUMS_FILES.get(PLAT, ()), "SHA256SUMS_sdist.txt")))
+    out["torch build"] = _digest(b"CUDA" if TORCH_BUILD["cuda"] else b"CPU")
     side = []
     se = part.get("side_env")
     if se:
@@ -2786,6 +2791,7 @@ def main(argv: list[str] | None = None) -> int:
     for u in sorted(unknown):
         rep.row("FAIL", u, "not a part in parts.json")
     gpu = False if a.dry_run else has_nvidia()
+    TORCH_BUILD["cuda"] = gpu
     print(f"Nestegg phase 3 (parts): {len(parts)} parts, machine: {PLAT}, torch build: {'CUDA' if gpu else 'CPU'}"
           f"{'  [DRY RUN]' if a.dry_run else ''}")
     if PLAT not in SUMS_FILES:
@@ -2825,7 +2831,8 @@ def main(argv: list[str] | None = None) -> int:
             outcome = "FAIL" if rep.fails > f0 else "HOLD" if rep.holds > h0 else "PASS"
             readers.append(reader_entry(rep, p, a.envs, outcome))
     checked_readers: list[dict] = []
-    modes: dict[str, list[str]] = {"rebuilt": [], "rebuild failed": [], "checked only": [], "check failed": [], "not installed": []}
+    checked = "would check" if a.dry_run else "checked only"  # a dry run checks nothing
+    modes: dict[str, list[str]] = {"rebuilt": [], "rebuild failed": [], checked: [], "check failed": [], "not installed": []}
     if only:  # every other installed part now runs the new code too: check it, without rebuilding it
         for p in parts:
             bad = p["name"] in failed_parts
@@ -2841,9 +2848,11 @@ def main(argv: list[str] | None = None) -> int:
             f0, h0 = rep.fails, rep.holds
             if state == "set aside":
                 rep.row("FAIL", p["name"], "not checked: only set-aside copies are left, no environment is in use")
+            elif a.dry_run and state == "unfinished":
+                rep.row("FAIL", p["name"], f"not checked: {a.envs / p['name']} is a build that did not finish")
             elif a.dry_run:
                 rep.row("TODO", p["name"], "would be checked only (import probe and warmup), not rebuilt")
-                modes["checked only"].append(p["name"])
+                modes[checked].append(p["name"])
                 continue
             else:
                 entry = check_part(rep, p, a.src, a.envs, set())
@@ -2854,7 +2863,7 @@ def main(argv: list[str] | None = None) -> int:
                 modes["check failed"].append(p["name"])
                 failed_parts.append(p["name"])
             else:
-                modes["checked only"].append(p["name"])
+                modes[checked].append(p["name"])
                 if rep.holds > h0:
                     held_parts.append(p["name"])
     if not only:

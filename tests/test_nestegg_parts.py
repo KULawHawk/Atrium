@@ -398,6 +398,31 @@ def test_share_tests_run_apart_in_their_own_env_and_every_file_runs_exactly_once
     assert [c[-1] for _, c in calls] == ["tests"] and not any(a.startswith("--ignore") for _, c in calls for a in c)
 
 
+@pytest.mark.parametrize("case", ["share install fails", "no share list"])
+def test_no_test_env_is_left_when_the_share_env_cannot_be_built(tmp_path, monkeypatch, capsys, case) -> None:
+    import subprocess
+    m = _mod()
+    part = {"name": "P", "roots": ["spoke"], "python": "3.13", "test_env": {"list": "x.txt", "roots": []},
+            "share_test_env": {"list": "s.txt", "roots": [], "tests": ["tests/test_share.py"]}}
+    (tmp_path / "spoke" / "tests").mkdir(parents=True)
+    (tmp_path / "spoke" / "tests" / "test_share.py").write_text("")
+    envs = tmp_path / "envs"
+    (envs / "_logs").mkdir(parents=True)
+    monkeypatch.setattr(m, "read_list", lambda p: None if case == "no share list" and p.name == "s.txt" else {})
+    monkeypatch.setattr(m, "lock_reqs", lambda *a, **k: ([], []))
+    monkeypatch.setattr(m, "load_sums", lambda win: {})
+    monkeypatch.setattr(m, "base_python", lambda v: ["py"])
+    monkeypatch.setattr(m, "closure", lambda repo, roots: [])
+    monkeypatch.setattr(m, "run", lambda cmd, log, **k: Path(cmd[-1]).mkdir(exist_ok=True) if "venv" in cmd else 0)
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))  # pip check
+    monkeypatch.setattr(m, "install_with_source",
+                        lambda py, python, lines, lockfile, *a: ("list", "boom") if "share" in lockfile.name else ("", ""))
+    rep = m.Report()
+    m.own_tests(rep, part, tmp_path, Path("main_py"), envs, envs / "_logs" / "d.txt", "built", "status")
+    assert rep.fails + rep.holds == 1 and rep.passes == 0, capsys.readouterr().out
+    assert not (envs / "P-test").exists() and not (envs / "P-share-test").exists()
+
+
 def test_workbench_run_button_points_at_the_harness_env(tmp_path, monkeypatch, capsys) -> None:
     import subprocess
     m = _mod()

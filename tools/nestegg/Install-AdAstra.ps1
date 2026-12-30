@@ -22,9 +22,8 @@
 # Afterwards "Ad Astra Doctor" in the Start menu re-checks the install (read-only).
 # Every Windows security box, winget agreement and sign-in stays the person's own answer: this script never passes
 # -AssumeYes, never clicks, skips or avoids one. It deletes nothing, changes no Windows setting, reads no key.
-# Last line: NESTEGG-INSTALL: PASS | HOLD | FAIL (never a silent pass).
-# The same line and the result rows are also written to <InstallRoot>\out\LATEST_RESULT.txt (a fixed name to watch)
-# and to <InstallRoot>\out\RESULT_<UTC time>.txt; not for -DryRun. The previous LATEST_RESULT.txt is renamed
+# Last line: NESTEGG-INSTALL: PASS | HOLD | FAIL (never a silent pass). The same line and the result rows are also
+# written to <InstallRoot>\out\LATEST_RESULT.txt (a fixed name to watch) and to <InstallRoot>\out\RESULT_<UTC time>.txt; not for -DryRun. The previous LATEST_RESULT.txt is renamed
 # .kept-<time> first, never written over or deleted.
 [CmdletBinding(PositionalBinding=$false)]
 param(
@@ -36,14 +35,16 @@ param(
     [switch]$NoDesktop,
     [string]$Only = '',
     [switch]$DryRun,
-    [Parameter(ValueFromRemainingArguments = $true)][string[]]$UnknownArgs   # nothing binds by position; leftovers land here
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$UnknownArgs = @()   # nothing binds by position; leftovers land here
 )
-# An unknown option or a stray word ("-Only a b", a space for a comma) is refused before anything runs (Reviewer L + R3b, 12/30).
-if ($UnknownArgs -and $UnknownArgs.Count -gt 0) {
-    Write-Host ("NESTEGG-INSTALL: FAIL - unknown option(s) or stray word(s): {0}. Known: -InstallRoot -Src -Bundle -ReadersOn -Customized -NoDesktop -Only -DryRun (each value after its own option; -Only lists parts with commas, no spaces); nothing was done." -f ($UnknownArgs -join ' '))
+# Unknown options, stray words ("-Only a b") and common parameters (-Verbose, -ErrorAction) are refused before anything runs.
+$KnownOptions = @('InstallRoot', 'Src', 'Bundle', 'ReadersOn', 'Customized', 'NoDesktop', 'Only', 'DryRun')
+$refused = @($UnknownArgs) + @($PSBoundParameters.Keys | Where-Object { $_ -ne 'UnknownArgs' -and $KnownOptions -notcontains $_ } | ForEach-Object { "-$_" })
+if ($refused.Count -gt 0) {
+    Write-Host ("NESTEGG-INSTALL: FAIL - unknown option(s) or stray word(s): {0}. Known: -InstallRoot -Src -Bundle -ReadersOn -Customized -NoDesktop -Only -DryRun (each value after its own option; -Only lists parts with commas, no spaces); nothing was done." -f ($refused -join ' '))
     exit 1
 }
-
+$null = $PSBoundParameters.Remove('UnknownArgs')
 # ---- PowerShell 7 only (PC-17): a 5.x start relaunches once in the pinned pwsh 7.6.11 after its sha256 matches, or stops and says why ----
 $Pwsh7 = 'C:\Users\jmlee\Desktop\AL\tools\pwsh-7.6.11\pwsh.exe'   # pinned by the PC lane; bare 'pwsh' on 340 is the 7.6.10 MSI, so never used
 $Pwsh7Sha256 = 'd654a4b483453f5dde56c8529100387e3996023dce1c4b414156fdc0cc44b734'

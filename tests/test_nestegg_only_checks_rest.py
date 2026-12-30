@@ -294,3 +294,82 @@ def test_an_environment_with_no_record_of_what_it_was_built_from_is_a_fail(tmp_p
     for part in ("B", "C"):
         assert "built from a different package list than the new code (unknown vs " in _rows(out, part), out
     assert "check failed 2: B,C" in out
+
+
+def test_a_failed_model_step_records_no_models_so_a_later_check_fails(tmp_path: Path, monkeypatch, capsys) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    rig.parts[0]["models"] = [{"step": "pinned_models"}]
+    rig.write_parts()
+    monkeypatch.setattr(rig.ip, "saved_models", lambda *a, **k: None)
+    monkeypatch.setattr(rig.ip, "models",
+                        lambda rep, part, *a, **k: part.get("models") and rep.row("FAIL", "A model", "download failed"))
+    rig.fetch(1, capsys)
+    rc, out = rig.install(capsys)
+    assert rc == 1 and "download failed" in out, out
+    built = json.loads((rig.envs / "A" / rig.ip.VERIFIED).read_text(encoding="utf-8"))["built_from"]
+    assert "models" not in built and "package list" in built
+    rc, out = rig.install(capsys, "--only", "B")
+    assert rc == 1 and "model pins differ from, or are unknown for" in _rows(out, "A"), out
+    assert "(unknown vs " in _rows(out, "A")
+
+
+@pytest.mark.parametrize("what", ["hash files", "torch build"])
+def test_a_changed_hash_file_or_torch_choice_is_a_fail(tmp_path: Path, monkeypatch, capsys, what: str) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    rig.fetch(1, capsys)
+    assert rig.install(capsys)[0] == 0
+    rc, out = rig.install(capsys, "--only", "B")
+    assert rc == 0, out
+    if what == "hash files":
+        (tmp_path / "kit" / "locks" / "SHA256SUMS_sdist.txt").write_text("ab  x-1.0.tar.gz\n", encoding="utf-8")
+    else:
+        monkeypatch.setattr(rig.ip, "has_nvidia", lambda: True)
+    rc, out = rig.install(capsys, "--only", "B")
+    assert rc == 1
+    for part in ("A", "C", "D", "harness_adapters"):
+        assert f"[{what}]; add it to -Only" in _rows(out, part), out
+    assert not _rows(out, "B")
+
+
+def test_a_dry_run_never_labels_a_part_as_checked(tmp_path: Path, monkeypatch, capsys) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    rig.fetch(1, capsys)
+    assert rig.install(capsys)[0] == 0
+    (rig.envs / "B" / rig.ip.VERIFIED).rename(tmp_path / "b-verified")
+    (rig.envs / "B" / "adastra.json").rename(tmp_path / "b-root")            # an unfinished build: never built
+    rc, out = rig.install(capsys, "--only", "C", "--dry-run")
+    line = next(ln for ln in out.splitlines() if ln.startswith("NESTEGG-PARTS-ONLY:"))
+    assert "checked only" not in line and "would check 3: A,D,harness_adapters; check failed 1: B" in line, out
+    assert "is a build that did not finish" in _rows(out, "B")
+
+
+def test_an_only_rebuild_of_a_part_with_an_sdist_gets_the_locked_build_tools(tmp_path: Path, monkeypatch, capsys) -> None:
+    real = _load("install_parts_tools", "install_parts.py").build_tool_lines
+    rig = Rig(tmp_path, monkeypatch)
+    m, locks = rig.ip, tmp_path / "kit" / "locks"
+    for f in ("saved_copies.py", "saved_copies.json"):
+        (tmp_path / "kit" / f).write_bytes((NESTEGG / f).read_bytes())
+    (locks / "lists" / f"C_py{PY}.txt").write_text("srcpkg==1.0\n", encoding="utf-8")
+    (locks / "lists" / f"_build_tools_py{PY}.txt").write_text("setuptools==1.0\n", encoding="utf-8")
+    (locks / "SHA256SUMS_sdist.txt").write_text(f"{'a' * 64}  srcpkg-1.0.tar.gz\n{'b' * 64}  setuptools-1.0.tar.gz\n",
+                                                encoding="utf-8")
+    monkeypatch.setattr(m, "build_tool_lines", type(real)(real.__code__, vars(m)))  # the real one, not the rig's stub
+    rig.fetch(1, capsys)
+    rc, out = rig.install(capsys)
+    assert rc == 0, out
+    fake, seen = m.run, []
+
+    def run(cmd, log, **k):
+        c = [str(x) for x in cmd]
+        if c[1:4] == ["-m", "pip", "install"]:
+            seen.append((c, Path(c[c.index("-r") + 1]).read_text(encoding="utf-8") if "-r" in c else ""))
+        return fake(cmd, log, **k)
+
+    monkeypatch.setattr(m, "run", run)
+    rc, out = rig.install(capsys, "--only", "C")
+    assert rc == 0, out
+    (_, tools), (listed_cmd, listed), (source, _) = seen
+    assert f"setuptools==1.0 --hash=sha256:{'b' * 64}" in tools and "--require-hashes" in seen[0][0]
+    assert "srcpkg==1.0" in listed and "a" * 64 in listed and "--no-build-isolation" in listed_cmd
+    assert {"--no-index", "--no-build-isolation", "--check-build-dependencies", "-e"} <= set(source)
+    assert "PASS  C build tools" in out and "setuptools 1.0" in out

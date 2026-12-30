@@ -457,7 +457,12 @@ def retired_surfaces(rep: Report, lay: Layout, old_inv: dict | None) -> list[dic
                 f"{path} was written by an earlier install and opens nothing; you can delete it")
 
     for f, mark in ((lay.bin / RETIRED_CMD, BIN_MARK), (lay.root / RETIRED_CMD, ip.LAUNCHER_MARK)):
-        if f.is_file() and mark in f.read_text(encoding="utf-8", errors="replace"):
+        try:
+            ours = f.is_file() and mark in f.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            rep.row("FAIL", "old Review Console", f"{f} could not be read ({exc.strerror or exc}); left untouched")
+            continue
+        if ours:
             warn(f)
     keep = []
     for t in (old_inv or {}).get("external_touchpoints", []):

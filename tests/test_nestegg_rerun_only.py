@@ -1,7 +1,12 @@
 """A failed part costs a re-run of that part only: install_parts names every FAIL and HOLD part on one line with the
 exact command, and Install-AdAstra.ps1 -Only passes the names to phase 3 and then runs phase 4 as usual."""
 import importlib.util
+import os
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 NESTEGG = Path(__file__).resolve().parents[1] / "tools" / "nestegg"
 
@@ -57,9 +62,8 @@ def test_the_command_reminds_to_repeat_the_first_runs_flags(tmp_path: Path) -> N
 
 
 def test_install_ps1_refuses_unknown_options_before_anything_runs(tmp_path: Path) -> None:
-    import os, shutil, subprocess
     ps = (NESTEGG / "Install-AdAstra.ps1").read_text(encoding="utf-8")
-    refuse = ps.index("if ($UnknownArgs -and $UnknownArgs.Count -gt 0)")
+    refuse = ps.index("if ($refused.Count -gt 0)")
     assert "[CmdletBinding(PositionalBinding=$false)]" in ps[:refuse]
     assert refuse < ps.index("$Pwsh7 = ") and "nothing was done" in ps[refuse:refuse + 400]
     pwsh = os.environ.get("NESTEGG_TEST_PWSH") or shutil.which("pwsh")
@@ -76,3 +80,39 @@ def test_install_ps1_refuses_unknown_options_before_anything_runs(tmp_path: Path
                        capture_output=True, text=True, timeout=120, cwd=tmp_path, env={**os.environ, "USERPROFILE": str(home)})
     assert r.returncode == 1 and "stray word(s): reviewconsole" in r.stdout, r.stdout + r.stderr
     assert not (tmp_path / "reviewconsole").exists() and not (home / "AdAstra").exists()
+
+
+@pytest.mark.parametrize("extra", [["-Verbose"], ["-ErrorAction", "SilentlyContinue"], ["-vb"]])
+def test_install_ps1_refuses_common_parameters(tmp_path: Path, extra: list[str]) -> None:
+    pwsh = os.environ.get("NESTEGG_TEST_PWSH") or shutil.which("pwsh")
+    if not pwsh:
+        pytest.skip("needs a pwsh")
+    r = subprocess.run([pwsh, "-NoProfile", "-File", str(NESTEGG / "Install-AdAstra.ps1"), "-InstallRoot", str(tmp_path / "r"),
+                        "-DryRun", *extra], capture_output=True, text=True, timeout=120, cwd=tmp_path,
+                       env={**os.environ, "USERPROFILE": str(tmp_path)})
+    name = {"-vb": "-Verbose"}.get(extra[0], extra[0])
+    assert r.returncode == 1 and f"unknown option(s) or stray word(s): {name}." in r.stdout, r.stdout + r.stderr
+    assert not (tmp_path / "r").exists()
+
+
+@pytest.mark.parametrize("only,ran", [("reviewconsole", 0), ("atrium", 0), ("workbench", 1)])
+def test_only_without_workbench_skips_locutus_capture(tmp_path: Path, monkeypatch, capsys, only: str, ran: int) -> None:
+    m = _mod()
+    calls = []
+    monkeypatch.setattr(m, "locutus_capture", lambda *a, **k: calls.append(a))
+    m.main(["--src", str(tmp_path), "--envs", str(tmp_path / "e"), "--only", only, "--dry-run"])
+    assert len(calls) == ran, capsys.readouterr().out
+
+
+def test_the_refusal_lets_every_known_option_through(tmp_path: Path) -> None:
+    pwsh = os.environ.get("NESTEGG_TEST_PWSH") or shutil.which("pwsh")
+    if not pwsh:
+        pytest.skip("needs a pwsh")
+    ps = (NESTEGG / "Install-AdAstra.ps1").read_text(encoding="utf-8")
+    stub = tmp_path / "head.ps1"  # only the param block and the refusal, then a marker: nothing of the install runs
+    stub.write_text(ps[:ps.index("# ---- PowerShell 7 only")] + "Write-Host 'BOUND-OK'\n", encoding="utf-8")
+    every = ["-InstallRoot", "r", "-Src", "s", "-Bundle", "b", "-ReadersOn", "x", "-Customized", "-NoDesktop", "-Only", "a,b", "-DryRun"]
+    for args in ([], every):
+        r = subprocess.run([pwsh, "-NoProfile", "-File", str(stub), *args], capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "USERPROFILE": str(tmp_path)})
+        assert r.returncode == 0 and r.stdout.strip() == "BOUND-OK", r.stdout + r.stderr
