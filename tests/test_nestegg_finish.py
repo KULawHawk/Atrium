@@ -103,6 +103,15 @@ def inst(tmp_path: Path, monkeypatch):
         exe = lay.envs / part / "bin" / script
         exe.parent.mkdir(parents=True, exist_ok=True)
         exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    sb = lay.envs / "sequoia_bridge" / "bin"  # the Scorer's environment: module probe and headless start-up check
+    sb.mkdir(parents=True)
+    (sb / "python").write_text(
+        "#!/bin/sh\n"
+        'if [ "$2" = "-c" ]; then exit "${ADASTRA_FAKE_NO_MODULE:-0}"; fi\n'
+        '[ -n "$ADASTRA_FAKE_SCORER_RC" ] && { echo "boom from the scorer" >&2; exit "$ADASTRA_FAKE_SCORER_RC"; }\n'
+        "exit 0\n", encoding="utf-8")
+    (sb / "python").chmod(0o755)
+    (sb / "pythonw.exe").write_text("", encoding="utf-8")
     meta = lay.meta
     meta.mkdir(parents=True)
     (meta / "prereqs.json").write_text(json.dumps({"found": {
@@ -111,6 +120,7 @@ def inst(tmp_path: Path, monkeypatch):
     doc = lay.src / "atrium" / "tools" / "nestegg" / "Doctor AdAstra.cmd"
     doc.parent.mkdir(parents=True)
     doc.write_text("@echo off\r\n", encoding="ascii")
+    lay.start_screen.write_bytes((NESTEGG / "start_screen.py").read_bytes())
     # the five repos at the pinned commits, and pins naming them
     repos = {}
     for name in m.fc.REPO_DIRS:
@@ -170,23 +180,23 @@ def test_finish_end_to_end(inst, capsys) -> None:
     assert "CONCLAVE_POPPLER_BIN=" in body and "C:\\mupdf;%PATH%" in body and "conclave-workbench" in body
     for line in m.ip.mineru_launcher_lines(lay.envs):  # Decision 102 A: MinerU reads the install's own config
         assert line + "\r\n" in body, body
-    # 3. shortcuts: Start menu x3, Desktop x2
+    # 3. shortcuts: Start menu x4, Desktop x3
     names = sorted(str(p.relative_to(tmp)) for p in shell.made)
-    assert names == ["Desktop/Ad Astra Review Console.lnk", "Desktop/Ad Astra Workbench.lnk",
+    assert names == ["Desktop/Ad Astra Review Console.lnk", "Desktop/Ad Astra Scorer.lnk", "Desktop/Ad Astra Workbench.lnk",
                      "Programs/Ad Astra/Ad Astra Doctor.lnk", "Programs/Ad Astra/Ad Astra Review Console.lnk",
-                     "Programs/Ad Astra/Ad Astra Workbench.lnk"]
+                     "Programs/Ad Astra/Ad Astra Scorer.lnk", "Programs/Ad Astra/Ad Astra Workbench.lnk"]
     # 4. inventory
     inv = json.loads(lay.inventory.read_text(encoding="utf-8"))
     assert inv["schema_version"] == 1 and inv["release"]["name"] == "RC-test" and inv["release"]["status"] == "draft"
     assert all(r["commit"] == r["release_commit"] and r["clean"] for r in inv["repos"].values())
     assert all(p["verified"] for p in inv["parts"])
     kinds = [t["kind"] for t in inv["external_touchpoints"]]
-    assert kinds.count("start_menu_shortcut") == 3 and kinds.count("desktop_shortcut") == 2
+    assert kinds.count("start_menu_shortcut") == 4 and kinds.count("desktop_shortcut") == 3
     assert "python_interpreter" in kinds and "workbench_user_settings" in kinds and "locutus_capture_key" in kinds
     st = next(t for t in inv["external_touchpoints"] if t["kind"] == "workbench_user_settings")
     assert st["managed"] is False and st["keys_set_by_installer"] == ["readers_on.htrqwen"]
     # 5. core start-up ran for real
-    assert "PASS  core start-up" in out
+    assert "PASS  core start-up" in out and "PASS  scorer start-up" in out
 
 
 def test_no_choices_leaves_every_opt_in_reader_off_and_writes_no_settings(inst, capsys) -> None:
@@ -194,7 +204,7 @@ def test_no_choices_leaves_every_opt_in_reader_off_and_writes_no_settings(inst, 
     assert m.main(["finish", "--root", str(lay.root), "--no-desktop"]) == 0
     out = capsys.readouterr().out
     assert not settings.exists() and "every opt-in reader stays OFF (strictest" in out
-    assert not shell.desktop.exists() and len(shell.made) == 3
+    assert not shell.desktop.exists() and len(shell.made) == 4
 
 
 def test_no_ticks_with_a_switch_already_on_names_it_and_never_says_all_off(inst, capsys) -> None:
@@ -271,7 +281,7 @@ def test_phase3_capture_launcher_wins_and_foreign_bin_file_is_untouched(inst, ca
     assert "written by phase 3, Locutus capture ON" in out and "was not written by this installer; left untouched" in out
     assert not (lay.bin / "Open Workbench.cmd").exists()
     inv = json.loads(lay.inventory.read_text(encoding="utf-8"))
-    assert inv["launchers"] == {"Ad Astra Workbench": str(cap)}
+    assert inv["launchers"] == {"Ad Astra Workbench": str(cap), "Ad Astra Scorer": str(lay.bin / "Open Scorer.cmd")}
 
 
 def test_someone_elses_shortcut_is_left_alone_but_our_own_is_renewed(inst, capsys) -> None:
@@ -352,7 +362,7 @@ def test_doctor_mineru_config_launchers_and_home_file(inst, capsys) -> None:
     rep = m.Report()
     m.doctor_mineru_config(rep, lay)
     out = capsys.readouterr().out
-    assert rep.fails == 0 and rep.passes == 1 and "2 launcher(s) point MinerU" in out and "left it untouched" in out, out
+    assert rep.fails == 0 and rep.passes == 1 and "3 launcher(s) point MinerU" in out and "left it untouched" in out, out
     assert home.read_text(encoding="utf-8") == '{"models-dir": {"pipeline": "E:/AdAstra-IN11-cache"}}'
     wbl = lay.bin / "Open Workbench.cmd"
     want = m.ip.mineru_launcher_lines(lay.envs)[0]
@@ -729,3 +739,86 @@ def test_load_psutil_is_none_when_nowhere(tmp_path, monkeypatch) -> None:
     m = _mod()
     monkeypatch.setitem(sys.modules, "psutil", None)
     assert m.load_psutil(m.Layout(tmp_path / "nothing")) is None
+
+
+# ---- Ad Astra Scorer: a screen with no console script, started through start_screen.py ----
+def test_scorer_launcher_content_and_the_other_two_unchanged(inst, capsys) -> None:
+    m, lay, settings, shell, tmp = inst
+    assert m.main(["finish", "--root", str(lay.root)]) == 0
+    pyw = lay.envs / "sequoia_bridge" / "bin" / "pythonw.exe"
+    common = ["@echo off", m.BIN_MARK, "setlocal", *m._tool_lines(m.prereq_paths(lay)),
+              *m.ip.mineru_launcher_lines(lay.envs), 'set "PYTHONPATH="', "set PYTHONUTF8=1"]
+    body = (lay.bin / "Open Scorer.cmd").read_bytes().decode("ascii")
+    assert body.split("\r\n")[:-1] == common + [
+        'if not exist "%USERPROFILE%\\AdAstra Scorer" mkdir "%USERPROFILE%\\AdAstra Scorer"',
+        'cd /d "%USERPROFILE%\\AdAstra Scorer" || (echo The folder "%USERPROFILE%\\AdAstra Scorer" could not be opened. '
+        "& pause & exit /b 1)",
+        f'start "" "{pyw}" -I -X utf8 "{lay.start_screen}" --module integration_gui --log "{lay.root / "logs" / "scorer_start.log"}"']
+    for part, script, cmd in (("workbench", "conclave-workbench", "Open Workbench.cmd"),
+                              ("reviewconsole", "conclave-review-gui", "Open Review Console.cmd")):
+        got = (lay.bin / cmd).read_bytes().decode("ascii").split("\r\n")[:-1]
+        assert got == common + [f'start "" "{lay.envs / part / "bin" / script}" %*']
+    assert not any("Scorer" in str(x) for x in m.ip.REVIEW_SURFACES)  # not a Locutus capture surface
+
+
+@pytest.mark.parametrize("broken,needle", [("env", "the sequoia_bridge part is not installed"),
+                                           ("module", "module integration_gui is not installed"),
+                                           ("start_screen", "start_screen.py is missing")])
+def test_scorer_that_cannot_start_is_a_fail_with_no_shortcut(inst, monkeypatch, capsys, broken, needle) -> None:
+    m, lay, settings, shell, tmp = inst
+    if broken == "env":
+        (lay.envs / "sequoia_bridge" / "bin" / "python").rename(tmp / "moved-python")  # test-made file, set aside
+    elif broken == "module":
+        monkeypatch.setenv("ADASTRA_FAKE_NO_MODULE", "3")
+    else:
+        lay.start_screen.rename(tmp / "moved.py")
+    rep = m.Report()
+    starts = m.launchers(rep, lay, False)
+    m.shortcuts(rep, lay, starts, True, None, False)
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and needle in out and "no launcher, no shortcut" in out, out
+    assert "Ad Astra Scorer" not in starts and not (lay.bin / "Open Scorer.cmd").exists()
+    assert not [p for p in shell.made if "Scorer" in p.name]
+    assert m.main(["finish", "--root", str(lay.root)]) == 1
+
+
+def test_scorer_startup_failure_is_a_fail_with_the_output(inst, monkeypatch, capsys) -> None:
+    m, lay, settings, shell, tmp = inst
+    monkeypatch.setenv("ADASTRA_FAKE_SCORER_RC", "1")
+    rc = m.main(["finish", "--root", str(lay.root)])
+    out = capsys.readouterr().out
+    assert rc == 1 and "FAIL  scorer start-up" in out and "exited 1: boom from the scorer" in out
+
+
+def test_scorer_check_argv_requires_both_engines(inst, monkeypatch, capsys) -> None:
+    m, lay, settings, shell, tmp = inst
+    seen = []
+
+    def fake(lay_, label, argv, env, timeout, cwd=None):
+        seen.append(argv)
+        return True, subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(m, "run_guarded", fake)
+    rep = m.Report()
+    m.scorer_startup(rep, lay, False)
+    assert rep.fails == 0 and len(seen) == 1
+    pairs = list(zip(seen[0], seen[0][1:]))
+    assert ("--require-true", "CONCLAVE_AVAILABLE") in pairs and ("--require-true", "SEQUOIA_AVAILABLE") in pairs
+
+
+def test_scorer_startup_hang_is_a_fail(inst, monkeypatch, capsys) -> None:
+    """N1 (R3b #215): the hang guard stopping the check is one FAIL row, never a PASS."""
+    m, lay, settings, shell, tmp = inst
+    monkeypatch.setattr(m, "run_guarded", lambda *a, **k: (False, subprocess.CompletedProcess([], -9, "", "")))
+    rep = m.Report()
+    m.scorer_startup(rep, lay, False)
+    out = capsys.readouterr().out
+    assert rep.fails == 1 and "stopped by the hang guard" in out and "PASS  scorer start-up" not in out, out
+
+
+def test_module_check_hang_is_a_fail(inst, monkeypatch) -> None:
+    """N2 (R3b #215): the module probe runs under the progress hang guard, not a wall clock; a stop is a FAIL reason."""
+    m, lay, settings, shell, tmp = inst
+    monkeypatch.setattr(m, "run_guarded", lambda *a, **k: (False, subprocess.CompletedProcess([], -9, "", "")))
+    why = m.module_problem(lay, "sequoia_bridge", "integration_gui")
+    assert why and "stopped by the hang guard" in why
