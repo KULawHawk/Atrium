@@ -95,6 +95,9 @@ def main():
                     + "".join(f"{n}=={new[n]}\n" for n in sorted(new)), encoding="utf-8")
             print(lf.name, res["verdict"], json.dumps({k: v for k, v in res.items() if k != "verdict"})[:300], flush=True)
     (HERE / "torch215_resolve_report.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    if not report["lists"]:  # no list pinned torch FROM_TORCH: nothing was resolved, so never a PASS
+        print(f"TORCH-CANDIDATES: FAIL no list in {LISTS} pins torch {FROM_TORCH}")
+        return 1
     bad = [k for k, v in report["lists"].items() if v["verdict"] != "OK"]
     if not report["lists"]:
         # nothing was resolved: no list in ../lists pins torch FROM_TORCH (or the folder is empty), so this checked nothing
