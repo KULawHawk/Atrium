@@ -162,3 +162,15 @@ def test_the_tesseract_version_pattern_accepts_a_real_line_and_refuses_error_tex
     for bad in ("The code execution cannot proceed because libtesseract-5.dll was not found. 5.3", "error: 2.38 not found", "5.3.3", "tesseract: command failed", ""):
         assert not re.match(pat, bad, re.I), bad
     assert text.count("$tv -match '" + pat + "'") == 2, "both branches use the same pattern"
+
+
+def test_only_an_older_installer_may_skip_a_list_it_does_not_have_and_skipping_all_is_not_a_pass(tmp_path, capsys) -> None:
+    """Atrium #218: the pre-#104 control stopped at a list added later, so it printed no result line at all."""
+    csi = _mod()
+    old = tmp_path / "old" / "install_parts.py"
+    old.parent.mkdir()
+    old.write_text("from pathlib import Path\nINSTALL_ROOT = {}\ndef env_python(e):\n    return e\n")
+    assert csi.install(tmp_path, old, ["_test_env_workbench_share"], "t") == 1
+    out = capsys.readouterr().out
+    assert "SKIP  _test_env_workbench_share" in out and "SAVED-COPY-INSTALL: FAIL" in out and "PASS" not in out
+
