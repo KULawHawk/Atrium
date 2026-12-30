@@ -26,6 +26,7 @@
 # The same line and the result rows are also written to <InstallRoot>\out\LATEST_RESULT.txt (a fixed name to watch)
 # and to <InstallRoot>\out\RESULT_<UTC time>.txt; not for -DryRun. The previous LATEST_RESULT.txt is renamed
 # .kept-<time> first, never written over or deleted.
+[CmdletBinding(PositionalBinding=$false)]
 param(
     [string]$InstallRoot = (Join-Path $env:USERPROFILE 'AdAstra'),
     [string]$Src = '',
@@ -34,12 +35,15 @@ param(
     [switch]$Customized,
     [switch]$NoDesktop,
     [string]$Only = '',
-    [switch]$DryRun
+    [switch]$DryRun,
+    # Anything not matched to a named option lands here (no option takes a value by position), so it can be refused below.
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$UnknownArgs
 )
-# An option this script does not know is refused before anything runs: a script without CmdletBinding would put it in
-# $args and carry on, so a mistyped or unsupported option (an old kit's -Only) silently became a full install (Reviewer L, 12/30).
-if ($args.Count -gt 0) {
-    Write-Host ("NESTEGG-INSTALL: FAIL - unknown option(s): {0}. Known: -InstallRoot -Src -Bundle -ReadersOn -Customized -NoDesktop -Only -DryRun; nothing was done." -f ($args -join ' '))
+# An option this script does not know, or a stray word, is refused before anything runs. Without this a mistyped option
+# (an old kit's -Only) silently became a full install, and a stray word ("-Only workbench reviewconsole", a space for a
+# comma) silently became -InstallRoot reviewconsole by position (Reviewer L + R3b, 12/30).
+if ($UnknownArgs -and $UnknownArgs.Count -gt 0) {
+    Write-Host ("NESTEGG-INSTALL: FAIL - unknown option(s) or stray word(s): {0}. Known: -InstallRoot -Src -Bundle -ReadersOn -Customized -NoDesktop -Only -DryRun (each value after its own option; -Only lists parts with commas, no spaces); nothing was done." -f ($UnknownArgs -join ' '))
     exit 1
 }
 
