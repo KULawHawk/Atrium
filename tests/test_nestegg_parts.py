@@ -2076,7 +2076,7 @@ def test_locutus_capture_key_made_once_never_shown_and_launchers_switch_it_on(tm
     envs.mkdir(parents=True)
     _capture_env(envs, "workbench", "conclave-workbench")
     rep = m.Report()
-    m.locutus_capture(rep, envs, root, dry=False)  # the review console env is not built: a WARN, never a false ON
+    m.locutus_capture(rep, envs, root, dry=False)
     out = capsys.readouterr().out
     key = m.locutus_key_path()
     secret = key.read_text(encoding="ascii")
@@ -2086,7 +2086,7 @@ def test_locutus_capture_key_made_once_never_shown_and_launchers_switch_it_on(tm
     assert f'set "CONCLAVE_LOCUTUS_KEY_FILE={key}"' in launcher and secret not in launcher
     assert all(line in launcher.splitlines() for line in m.mineru_launcher_lines(envs))  # Decision 102 A
     assert "conclave-workbench" in launcher and not (root / "Open Review Console.cmd").exists()
-    assert "Open Workbench.cmd" in out and "reviewconsole environment not built" in out
+    assert "Open Workbench.cmd" in out and "Review Console" not in out
     rep = m.Report()
     m.locutus_capture(rep, envs, root, dry=False)  # a second run: the key is never overwritten, loudly
     out = capsys.readouterr().out

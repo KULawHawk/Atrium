@@ -2215,8 +2215,7 @@ def learning_folders(rep: Report, cfg: dict, root: Path, dry: bool) -> None:
 
 LOCUTUS_KEY_ENV = "CONCLAVE_LOCUTUS_KEY_FILE"  # read by conclave_locutus_rulings.wiring (Conclave)
 LAUNCHER_MARK = "REM adastra-launcher v1 (written by the Nestegg installer; safe to delete, the next install writes it again)"
-REVIEW_SURFACES = (("Open Workbench.cmd", "workbench", "conclave-workbench"),
-                   ("Open Review Console.cmd", "reviewconsole", "conclave-review-gui"))
+REVIEW_SURFACES = (("Open Workbench.cmd", "workbench", "conclave-workbench"),)
 
 
 def locutus_key_path() -> Path:
@@ -2280,10 +2279,10 @@ def _write_launcher(path: Path, key: Path, exe: Path, envs: Path) -> str | None:
 
 def locutus_capture(rep: Report, envs: Path, install_root: Path, dry: bool) -> None:
     """Decision 57 A (Jake, 11:37 AM CT 11/23): make the Locutus capture key on this PC during the installer run he
-    double-clicks, and set the review launchers to use it, so review screens read "Locutus capture: ON".
+    double-clicks, and set the review launcher to use it, so review screens read "Locutus capture: ON".
     The key: random, in the user profile outside OneDrive, the install folder and every repo; never shown, printed,
     logged or copied; an existing key is never overwritten (loud WARN, that key is kept). Any failed step leaves
-    capture off and says why. Undo: delete the two launchers (capture is then off); the key is never deleted here."""
+    capture off and says why. Undo: delete the launcher (capture is then off); the key is never deleted here."""
     label = "Locutus capture"
     key = locutus_key_path()
     off = "capture stays OFF; review still works and its screens say so"
@@ -2487,7 +2486,7 @@ def main(argv: list[str] | None = None) -> int:
         record = write_reader_envs(a.envs, readers)
         rep.row("INFO", "reader record", f"{record}: {len(readers)} reader environments")
         turn_on_reader_envs(rep, record, a.envs, parts, a.dry_run)
-    if not only or only & {"workbench", "reviewconsole"}:
+    if not only or "workbench" in only:
         locutus_capture(rep, a.envs, INSTALL_ROOT["root"], a.dry_run)
     if HOME_GAPS:
         rep.row("FAIL", "home copy", f"{len(HOME_GAPS)} placed file(s) have no home copy (FAIL rows above, e.g. "
