@@ -125,6 +125,11 @@ def test_no_secret_reads() -> None:
         assert bad not in src, bad
 
 
+def _stub_build_tools(m, monkeypatch) -> None:
+    """These cases use their own lock folders; the build tools' lock itself is tested at the end of this file."""
+    monkeypatch.setattr(m, "build_tool_lines", lambda python: (["setuptools==1 --hash=sha256:ab"], []))
+
+
 # ---------------------------------------------------------------- exact-version locks
 LOCKS = NESTEGG / "locks"
 
@@ -166,6 +171,7 @@ def test_every_list_belongs_to_a_part() -> None:
     names |= {f"_{p['side_env']['name']}_cli_py{p['side_env']['python']}.txt" for p in PARTS["parts"] if p.get("side_env")}
     names |= {f"{p['name']}_side_py{p['spoke_side_env']['python']}.txt" for p in PARTS["parts"] if p.get("spoke_side_env")}
     names |= {p["test_env"]["list"] for p in PARTS["parts"] if p.get("test_env")}
+    names |= {f"_build_tools_py{p['python']}.txt" for p in PARTS["parts"]}  # build tools for the parts' own source (SET-10/14)
     names |= {f"_test_tools_py{p['python']}.txt" for p in PARTS["parts"]}  # one test-tools list per Python a part uses (3.12: HtrLens)
     for f in (LOCKS / "lists").iterdir():
         assert f.name in names, f.name
@@ -345,6 +351,7 @@ def test_test_env_part_runs_its_tests_in_a_separate_locked_env_then_deletes_it(t
     monkeypatch.setattr(m, "LOCKS", tmp_path / "locks")
     monkeypatch.setattr(m, "load_sums", lambda win: _sums())
     m.CFG_LOCK.update({"lock": PARTS["lock"]})
+    _stub_build_tools(m, monkeypatch)
     repo = tmp_path / "repo"
     (repo / "spoke" / "tests").mkdir(parents=True)
     calls = []
@@ -679,6 +686,7 @@ def test_pip_check_problem_fails_the_part(tmp_path, monkeypatch, capsys) -> None
     m = _mod()
     src = tmp_path / "src"
     (src / "atrium").mkdir(parents=True)
+    _stub_build_tools(m, monkeypatch)
     monkeypatch.setattr(m, "base_python", lambda v: ["py"])
     monkeypatch.setattr(m, "run", lambda *a, **k: 0)
     monkeypatch.setattr(m, "closure", lambda repo, roots: ["-e", str(repo)])
@@ -741,13 +749,20 @@ def _built(tmp_path, monkeypatch, part, status, tools=None, test_rc=0, plat="lin
         (locks / "lists" / "_test_tools_py3.13.txt").write_text("pytest==9.0\n", encoding="utf-8")
     monkeypatch.setattr(m, "LOCKS", locks)
     m.CFG_LOCK.update(PARTS)
+    _stub_build_tools(m, monkeypatch)
     monkeypatch.setattr(m, "base_python", lambda v: ["py"])
     monkeypatch.setattr(m, "run", lambda cmd, *a, **k: test_rc if "pytest" in map(str, cmd) and "-v" in map(str, cmd) else 0)
     monkeypatch.setattr(m, "closure", lambda repo, roots: [])
     monkeypatch.setattr(m, "probe", lambda *a, **k: None)
     monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    rows: list[tuple[str, str]] = []
     rep = m.Report()
+    said = rep.row
+    monkeypatch.setattr(rep, "row", lambda st, what, detail: rows.append((st, what)) or said(st, what, detail))
     m.build_part(rep, dict({"repo": "Conclave", "python": "3.13"}, **part), PARTS, src, tmp_path / "envs", False, False, set(), None)
+    # every built part carries one PASS "build tools" row of its own; the counts below are the part's verdict
+    assert [st for st, what in rows if what == f"{part['name']} build tools"] == ["PASS"]
+    rep.passes -= 1
     return rep
 
 
@@ -1108,11 +1123,18 @@ def test_im2latex_pin_matches_the_package_lane_totals() -> None:
     assert all(len(f["sha256"]) == 64 for f in im["files"].values())
 
 
+def _spoke_side_file() -> str:
+    """As the spoke writes it: the saved list's versions plus colorama, which only Windows installs."""
+    listed = (NESTEGG / "locks" / "lists" / "OcrPaddle_side_py3.12.txt").read_text(encoding="utf-8")
+    return listed + 'colorama==0.4.6 ; sys_platform == "win32"\n'
+
+
 def _paddle_spoke(tmp_path: Path) -> tuple[Path, dict]:
     repo = tmp_path / "Conclave"
     pkg = repo / "conclave_lens_ocrpaddle" / "src" / "conclave_lens_ocrpaddle"
     pkg.mkdir(parents=True)
-    (pkg / "engine_requirements.txt").write_text("paddlepaddle==2.6.2 \\\n    --hash=sha256:" + "a" * 64 + "\n")
+    # the spoke's file names the same versions as the saved list (the installer refuses one that does not)
+    (pkg / "engine_requirements.txt").write_text(_spoke_side_file(), encoding="utf-8")
     (pkg / "side_env_worker.py").write_text("")
     (pkg / "conclave_runtime_needs.toml").write_text(
         '[side_env]\npython = "3.12"\nneeded_when = "python_version >= \'3.13\'"\nrequirements = "engine_requirements.txt"\n'
@@ -3023,6 +3045,7 @@ def _also_runs_run(tmp_path, monkeypatch, capsys, rcs: dict[str, int]):
     monkeypatch.setattr(m, "LOCKS", tmp_path / "locks")
     monkeypatch.setattr(m, "load_sums", lambda win: _sums())
     m.CFG_LOCK.update({"lock": PARTS["lock"]})
+    _stub_build_tools(m, monkeypatch)
     repo = tmp_path / "repo"
     for d in ("spoke", "other"):
         (repo / d / "tests").mkdir(parents=True)
@@ -3158,3 +3181,79 @@ def test_side_env_passes_on_a_measured_list_as_well_as_a_matched_one(tmp_path, m
     m.side_envs(rep, {"name": "P", "side_env": se}, tmp_path, tmp_path / "envs", tmp_path / "l", Path("py"))
     out = capsys.readouterr().out
     assert rep.fails == 0 and (rep.passes, rep.holds) == ((1, 0) if want == "PASS" else (0, 1)), out
+
+
+# ---------------------------------------------------------------- SET-10/14: locked build tools, no build isolation
+def _record_calls(tmp_path: Path, monkeypatch, fail_at: str = ""):
+    m = _mod()
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, log, **k):
+        calls.append([str(c) for c in cmd])
+        return 1 if fail_at and fail_at in calls[-1] else 0
+    monkeypatch.setattr(m, "run", fake_run)
+    monkeypatch.setattr(m, "CFG_LOCK", PARTS)
+    monkeypatch.setattr(m, "PLAT", "linux_x86_64")
+    monkeypatch.setattr(m, "WIN", False)
+    monkeypatch.setattr(m, "saved_wheelhouse", lambda *a: (None, False))
+    return m, calls
+
+
+def test_source_is_built_with_the_locked_tools_first_and_no_build_isolation(tmp_path: Path, monkeypatch) -> None:
+    m, calls = _record_calls(tmp_path, monkeypatch)
+    step, used = m.install_with_source(Path("py"), "3.13", ["a==1 --hash=sha256:ff"], tmp_path / "l.txt",
+                                       ["-e", "src"], tmp_path / "x.log")
+    assert step == "" and used == "packaging 26.3, setuptools 84.2.1, wheel 0.48.0"
+    tools, lst, source, cleanup = calls
+    assert "--require-hashes" in tools and tools[-1].endswith("l.buildtools.txt")
+    text = (tmp_path / "l.buildtools.txt").read_text(encoding="utf-8")
+    for pin in ("setuptools==84.2.1", "wheel==0.48.0", "packaging==26.3"):
+        assert pin in text
+    assert "--require-hashes" in lst and "--no-build-isolation" in lst
+    assert source[-2:] == ["-e", "src"]
+    for flag in ("--no-build-isolation", "--check-build-dependencies", "--no-index", "--no-deps"):
+        assert flag in source, flag
+    assert cleanup[3:] == ["uninstall", "-y", "packaging", "setuptools", "wheel"]
+
+
+def test_a_build_tool_the_parts_list_carries_is_kept_and_named_at_the_lists_version(tmp_path: Path, monkeypatch) -> None:
+    m, calls = _record_calls(tmp_path, monkeypatch)
+    step, used = m.install_with_source(Path("py"), "3.13", ["setuptools==78.1.0 --hash=sha256:ff"],
+                                       tmp_path / "l.txt", ["-e", "src"], tmp_path / "x.log")
+    assert step == "" and "setuptools 78.1.0" in used
+    assert calls[-1][3:] == ["uninstall", "-y", "packaging", "wheel"]
+
+
+def test_no_source_is_built_when_the_build_tools_cannot_be_installed(tmp_path: Path, monkeypatch) -> None:
+    m, calls = _record_calls(tmp_path, monkeypatch, fail_at="--require-hashes")
+    step, why = m.install_with_source(Path("py"), "3.13", [], tmp_path / "l.txt", ["-e", "src"], tmp_path / "x.log")
+    assert step == "tools" and "could not be installed" in why and len(calls) == 1
+    step, why = m.install_with_source(Path("py"), "3.99", [], tmp_path / "l.txt", ["-e", "src"], tmp_path / "x.log")
+    assert step == "tools" and "not locked" in why and len(calls) == 1
+
+
+def test_every_list_with_a_source_package_is_installed_where_the_build_tools_are() -> None:
+    """A source (sdist) pin in a list installed without the build tools would make pip fetch a backend unhashed."""
+    m = _mod()
+    sdists = {m._dist_ver(ln.split()[1]) for ln in (LOCKS / "SHA256SUMS_sdist.txt").read_text(encoding="utf-8").splitlines()}
+    with_tools = {f"{p['name']}_py{p['python']}.txt" for p in PARTS["parts"]}
+    with_tools |= {p["test_env"]["list"] for p in PARTS["parts"] if p.get("test_env")}
+    with_tools |= {"votingengine_beta_py3.13.txt"}
+    for f in (LOCKS / "lists").iterdir():
+        if f.name not in with_tools:
+            assert not sdists & set((m.read_list(f) or {}).items()), f.name
+
+
+def test_a_spoke_file_that_disagrees_with_the_saved_list_is_refused_per_platform(tmp_path: Path, monkeypatch) -> None:
+    m = _mod()
+    monkeypatch.setattr(m, "CFG_LOCK", PARTS)
+    part = {"name": "OcrPaddle", "spoke_side_env": {"python": "3.12"}}
+    listed = _spoke_side_file()
+    req = tmp_path / "engine_requirements.txt"
+    req.write_text(listed, encoding="utf-8")
+    assert m.side_list_problem(part, req, False) is None and m.side_list_problem(part, req, True) is None
+    assert m.platform_pins(req, True)["protobuf"] == "3.20.2" and m.platform_pins(req, False)["protobuf"] == "7.36.2"
+    req.write_text(listed.replace("protobuf==3.20.2", "protobuf==7.36.2"), encoding="utf-8")
+    assert "protobuf" in m.side_list_problem(part, req, True) and m.side_list_problem(part, req, False) is None
+    req.write_text(listed.replace('sys_platform == "win32"', 'platform_system == "Windows"'), encoding="utf-8")
+    assert "marker not understood" in m.side_list_problem(part, req, True)
