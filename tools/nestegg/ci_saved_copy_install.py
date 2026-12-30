@@ -27,7 +27,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_LISTS = ("harness_adapters", "workbench", "PdfText", "StructuredHeuristic", "OcrTesseract", "OcrPaddle",
-                 "_test_env_workbench", "_test_tools")
+                 "_test_env_workbench", "_test_env_workbench_share",
+                 "_test_tools")
 
 
 def load(path: Path, name: str):

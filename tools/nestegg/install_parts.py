@@ -472,47 +472,65 @@ def own_tests(rep: Report, part: dict, repo: Path, py: Path, envs: Path, log: Pa
             rep.row("FAIL", name, f"{done}; {status}; also_runs names {extra}, which has no tests folder in {repo}")
             return
         dirs.append(d)
+    # test files that need other pins than the rest (the Workbench's share tests) run in a second small test environment:
+    # left out of the main run and run there, so each test runs in exactly one of the two
+    share = part.get("share_test_env")
+    apart = [t for t in share["tests"] if (dirs[0].parent / t).is_file()] if share else []
+    runs = [(py, d, [f"--ignore={t}" for t in apart if d == dirs[0]] + ["tests"]) for d in dirs]
+    if apart:
+        share_py = _test_env(rep, part, repo, envs, log, done, status, te=share, tag="share-test")
+        if share_py is None:
+            return
+        runs.append((share_py, dirs[0], apart))
     own = read_list(LOCKS / "lists" / f"{name}_py{part['python']}.txt") or {}
     noqt = [] if {"pyside6", "pyqt5", "pyqt6"} & set(own) else ["-p", "no:pytest-qt"]  # pytest-qt aborts without a Qt binding
     rc = 0
     suites = []
     failed = []
-    for d in dirs:  # from the project folder, as its own CI runs them (its pytest settings and import paths apply)
+    for run_py, d, targets in runs:  # from the project folder, as its own CI runs them (its pytest settings and import paths apply)
         mark = log.stat().st_size if log.is_file() else 0
-        one = run(pytest_cmd(py, noqt), log, cwd=d.parent, env=pytest_env(envs.parent), isolate=True)  # every suite runs: one failure never hides the next
+        one = run(pytest_cmd(run_py, noqt)[:-1] + targets, log, cwd=d.parent, env=pytest_env(envs.parent), isolate=True)  # every suite runs: one failure never hides the next
         if one == 0 and _all_skipped(log, mark):  # pytest exits 0 when every test skipped: nothing was shown to pass
             rep.row("FAIL", name, f"{done}; {status}; the tests of {d.parent.name} all skipped, none passed (see {log})")
             return
         if one:
             failed.append(d.parent.name)
         rc = rc or one
-        suites.append(d.parent.name)
+        suites.append(d.parent.name + (" share tests" if run_py != py else ""))
     where = "its locked test environment" if part.get("test_env") else "this exact set"
-    if part.get("test_env") and (envs / f"{name}-test" / TEST_ENV_MARK).is_file():
-        if KEEP_TEST_ENV["on"]:  # asked for with --keep-test-env (Jake's rebuild launcher): the locked test env stays for the PC test kit
-            rep.row("INFO", name, f"its locked test environment is kept at {envs / f'{name}-test'} (--keep-test-env); nothing else is kept or removed")
-        else:
-            shutil.rmtree(envs / f"{name}-test", ignore_errors=True)  # used only for the proof; never left installed (Decision 50 A)
+    if part.get("test_env"):
+        for stem in (name, f"{name}-share"):  # the main test env, and the share tests' own when this run made one
+            _drop_test_env(rep, name, envs, stem)
     if rc == 0:
         rep.row("PASS", name, f"{done}; {status}; its own tests pass under {where}" + (f" ({len(suites)} suites: {', '.join(suites)})" if len(suites) > 1 else ""))
     else:
         rep.row("FAIL", name, f"{done}; its own tests fail under {where} (exit {rc}; failing: {', '.join(failed)}; see {log})")
 
 
+def _drop_test_env(rep: Report, part_name: str, envs: Path, name: str) -> None:
+    """After the test run: remove the scratch folder <name>-test if this installer made it, or keep it on request."""
+    if (envs / f"{name}-test" / TEST_ENV_MARK).is_file():
+        if KEEP_TEST_ENV["on"]:  # asked for with --keep-test-env (Jake's rebuild launcher): the locked test env stays for the PC test kit
+            rep.row("INFO", part_name, f"its locked test environment is kept at {envs / f'{name}-test'} (--keep-test-env); nothing else is kept or removed")
+        else:
+            shutil.rmtree(envs / f"{name}-test", ignore_errors=True)  # used only for the proof; never left installed (Decision 50 A)
+
+
 TEST_ENV_MARK = "adastra_scratch_test_env.json"  # Decision 50 A: names a scratch test folder this installer made
 KEEP_TEST_ENV = {"on": False}  # --keep-test-env: skip ONLY the removal of the scratch test folder this run made (default: removed, Decision 50 A)
 
 
-def _test_env(rep: Report, part: dict, repo: Path, envs: Path, log: Path, done: str, status: str) -> Path | None:
+def _test_env(rep: Report, part: dict, repo: Path, envs: Path, log: Path, done: str, status: str,
+              te: dict | None = None, tag: str = "test") -> Path | None:
     """Some parts' tests need packages the installed part must not carry (e.g. a sibling's conflicting pin), so
     they run in a separate locked environment, built only for the test run and deleted after it."""
-    name, te = part["name"], part["test_env"]
+    name, te = part["name"], te or part["test_env"]
     pins = read_list(LOCKS / "lists" / te["list"])
     lines, probs = lock_reqs(pins, CFG_LOCK, WIN, load_sums(WIN)) if pins is not None else ([], [f"no list {te['list']}"])
     if probs:
         rep.row("HOLD", name, f"{done}; {status}; its test environment is not locked ({'; '.join(probs)})")
         return None
-    env = envs / f"{name}-test"
+    env = envs / f"{name}-{tag}"
     if env.exists() and not (env / TEST_ENV_MARK).is_file():  # Decision 50 A: only a folder this installer made is removed
         rep.row("HOLD", name, f"{done}; {status}; {env} already exists and was not made by this installer; left untouched")
         return None
@@ -534,7 +552,7 @@ def _test_env(rep: Report, part: dict, repo: Path, envs: Path, log: Path, done: 
         rep.row("HOLD", name, f"{done}; {status}; could not mark its test environment ({exc})")
         return None
     py = env_python(env)
-    if locked_install(py, lines, envs / "_logs" / f"{name}.testenv.txt", log) \
+    if locked_install(py, lines, envs / "_logs" / f"{name}.{tag}env.txt", log) \
             or run([py, "-m", "pip", "install", "--no-deps", *closure(repo, te["roots"])], log):
         rep.row("FAIL", name, f"{done}; its locked test environment could not be installed (see {log})")
         shutil.rmtree(env, ignore_errors=True)
