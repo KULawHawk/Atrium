@@ -180,10 +180,10 @@ def test_finish_end_to_end(inst, capsys) -> None:
     assert "CONCLAVE_POPPLER_BIN=" in body and "C:\\mupdf;%PATH%" in body and "conclave-workbench" in body
     for line in m.ip.mineru_launcher_lines(lay.envs):  # Decision 102 A: MinerU reads the install's own config
         assert line + "\r\n" in body, body
-    # 3. shortcuts: Start menu x4, Desktop x3
+    # 3. shortcuts: Start menu x3, Desktop x2; none for the Review Console even with its environment built
     names = sorted(str(p.relative_to(tmp)) for p in shell.made)
-    assert names == ["Desktop/Ad Astra Review Console.lnk", "Desktop/Ad Astra Scorer.lnk", "Desktop/Ad Astra Workbench.lnk",
-                     "Programs/Ad Astra/Ad Astra Doctor.lnk", "Programs/Ad Astra/Ad Astra Review Console.lnk",
+    assert names == ["Desktop/Ad Astra Scorer.lnk", "Desktop/Ad Astra Workbench.lnk",
+                     "Programs/Ad Astra/Ad Astra Doctor.lnk",
                      "Programs/Ad Astra/Ad Astra Scorer.lnk", "Programs/Ad Astra/Ad Astra Workbench.lnk"]
     # 4. inventory
     inv = json.loads(lay.inventory.read_text(encoding="utf-8"))
@@ -191,7 +191,7 @@ def test_finish_end_to_end(inst, capsys) -> None:
     assert all(r["commit"] == r["release_commit"] and r["clean"] for r in inv["repos"].values())
     assert all(p["verified"] for p in inv["parts"])
     kinds = [t["kind"] for t in inv["external_touchpoints"]]
-    assert kinds.count("start_menu_shortcut") == 4 and kinds.count("desktop_shortcut") == 3
+    assert kinds.count("start_menu_shortcut") == 3 and kinds.count("desktop_shortcut") == 2
     assert "python_interpreter" in kinds and "workbench_user_settings" in kinds and "locutus_capture_key" in kinds
     st = next(t for t in inv["external_touchpoints"] if t["kind"] == "workbench_user_settings")
     assert st["managed"] is False and st["keys_set_by_installer"] == ["readers_on.htrqwen"]
@@ -204,7 +204,7 @@ def test_no_choices_leaves_every_opt_in_reader_off_and_writes_no_settings(inst, 
     assert m.main(["finish", "--root", str(lay.root), "--no-desktop"]) == 0
     out = capsys.readouterr().out
     assert not settings.exists() and "every opt-in reader stays OFF (strictest" in out
-    assert not shell.desktop.exists() and len(shell.made) == 4
+    assert not shell.desktop.exists() and len(shell.made) == 3
 
 
 def test_no_ticks_with_a_switch_already_on_names_it_and_never_says_all_off(inst, capsys) -> None:
@@ -273,7 +273,7 @@ def test_phase3_capture_launcher_wins_and_foreign_bin_file_is_untouched(inst, ca
     cap = lay.root / "Open Workbench.cmd"
     cap.write_text(f"@echo off\r\n{m.ip.LAUNCHER_MARK}\r\n", encoding="ascii")
     lay.bin.mkdir(parents=True)
-    foreign = lay.bin / "Open Review Console.cmd"
+    foreign = lay.bin / "Open Scorer.cmd"
     foreign.write_text("@echo mine\r\n", encoding="ascii")
     rc = m.main(["finish", "--root", str(lay.root)])
     out = capsys.readouterr().out
@@ -281,7 +281,45 @@ def test_phase3_capture_launcher_wins_and_foreign_bin_file_is_untouched(inst, ca
     assert "written by phase 3, Locutus capture ON" in out and "was not written by this installer; left untouched" in out
     assert not (lay.bin / "Open Workbench.cmd").exists()
     inv = json.loads(lay.inventory.read_text(encoding="utf-8"))
-    assert inv["launchers"] == {"Ad Astra Workbench": str(cap), "Ad Astra Scorer": str(lay.bin / "Open Scorer.cmd")}
+    assert inv["launchers"] == {"Ad Astra Workbench": str(cap)}
+
+
+def test_no_review_console_surface_and_an_old_one_is_warned_not_deleted(inst, capsys) -> None:
+    m, lay, settings, shell, tmp = inst
+    assert m.main(["finish", "--root", str(lay.root)]) == 0
+    out = capsys.readouterr().out
+    assert "old Review Console" not in out and not any("Review Console" in str(p) for p in shell.made)
+    assert not (lay.bin / "Open Review Console.cmd").exists() and not (lay.root / "Open Review Console.cmd").exists()
+    # an earlier install's files: two marked launchers, and two shortcuts its inventory records as its own
+    old_bin, old_cap = lay.bin / "Open Review Console.cmd", lay.root / "Open Review Console.cmd"
+    old_bin.write_text(f"@echo off\r\n{m.BIN_MARK}\r\n", encoding="ascii")
+    old_cap.write_text(f"@echo off\r\n{m.ip.LAUNCHER_MARK}\r\n", encoding="ascii")
+    lnks = [shell.desktop / "Ad Astra Review Console.lnk", shell.programs / "Ad Astra" / "Ad Astra Review Console.lnk"]
+    inv = json.loads(lay.inventory.read_text(encoding="utf-8"))
+    for kind, lnk in zip(("desktop_shortcut", "start_menu_shortcut"), lnks):
+        lnk.parent.mkdir(parents=True, exist_ok=True)
+        lnk.write_text(str(old_bin), encoding="utf-8")
+        inv["external_touchpoints"].append({"kind": kind, "path": str(lnk), "target": str(old_bin),
+                                            "created_by": "nestegg", "managed": True})
+        inv["expected_shortcuts"].append(str(lnk))
+    lay.inventory.write_text(json.dumps(inv), encoding="utf-8")
+    old = [old_bin, old_cap, *lnks]
+    before = {p: p.read_bytes() for p in old}
+    for _ in range(2):  # the second run still knows the shortcuts from its own inventory
+        assert m.main(["finish", "--root", str(lay.root)]) == 0
+        out = capsys.readouterr().out
+        warns = [ln for ln in out.splitlines() if "old Review Console" in ln]
+        assert len(warns) == 4 and all(ln.startswith("WARN") and "opens nothing" in ln for ln in warns), out
+        assert all(any(str(p) in ln for ln in warns) for p in old), out
+        assert {p: p.read_bytes() for p in old} == before
+    for p in old:
+        p.unlink()  # the user takes the advice: doctor does not ask for them back
+    m.main(["doctor", "--root", str(lay.root)])
+    assert "Review Console.lnk" not in capsys.readouterr().out
+    # a file of the same name the installer did not write is not reported
+    old_bin.write_text("@echo mine\r\n", encoding="ascii")
+    assert m.main(["finish", "--root", str(lay.root)]) == 0
+    assert "old Review Console" not in capsys.readouterr().out
 
 
 def test_someone_elses_shortcut_is_left_alone_but_our_own_is_renewed(inst, capsys) -> None:
@@ -362,7 +400,7 @@ def test_doctor_mineru_config_launchers_and_home_file(inst, capsys) -> None:
     rep = m.Report()
     m.doctor_mineru_config(rep, lay)
     out = capsys.readouterr().out
-    assert rep.fails == 0 and rep.passes == 1 and "3 launcher(s) point MinerU" in out and "left it untouched" in out, out
+    assert rep.fails == 0 and rep.passes == 1 and "2 launcher(s) point MinerU" in out and "left it untouched" in out, out
     assert home.read_text(encoding="utf-8") == '{"models-dir": {"pipeline": "E:/AdAstra-IN11-cache"}}'
     wbl = lay.bin / "Open Workbench.cmd"
     want = m.ip.mineru_launcher_lines(lay.envs)[0]
@@ -754,10 +792,9 @@ def test_scorer_launcher_content_and_the_other_two_unchanged(inst, capsys) -> No
         'cd /d "%USERPROFILE%\\AdAstra Scorer" || (echo The folder "%USERPROFILE%\\AdAstra Scorer" could not be opened. '
         "& pause & exit /b 1)",
         f'start "" "{pyw}" -I -X utf8 "{lay.start_screen}" --module integration_gui --log "{lay.root / "logs" / "scorer_start.log"}"']
-    for part, script, cmd in (("workbench", "conclave-workbench", "Open Workbench.cmd"),
-                              ("reviewconsole", "conclave-review-gui", "Open Review Console.cmd")):
-        got = (lay.bin / cmd).read_bytes().decode("ascii").split("\r\n")[:-1]
-        assert got == common + [f'start "" "{lay.envs / part / "bin" / script}" %*']
+    got = (lay.bin / "Open Workbench.cmd").read_bytes().decode("ascii").split("\r\n")[:-1]
+    assert got == common + [f'start "" "{lay.envs / "workbench" / "bin" / "conclave-workbench"}" %*']
+    assert not (lay.bin / "Open Review Console.cmd").exists()
     assert not any("Scorer" in str(x) for x in m.ip.REVIEW_SURFACES)  # not a Locutus capture surface
 
 
