@@ -14,9 +14,12 @@ finish (after phase 3 built the parts):
      the previous file is kept as user_settings.json.kept-<time> before the change. A run with one ON is a research
      run (RUN-11), and the row says so.
   2. Launchers in <InstallRoot>\\bin (only where phase 3's capture launcher is not there): start the Workbench or the
-     Review Console from its own environment, with the Tesseract, Poppler and mutool folders phase 1 recorded.
-  3. Shortcuts: Start menu folder "Ad Astra" (Workbench, Review Console, Doctor) and, unless --no-desktop, the
-     Desktop (Workbench, Review Console). Made with the Windows shell (WScript.Shell), values passed as environment
+     Review Console from its own environment, with the Tesseract, Poppler and mutool folders phase 1 recorded. The
+     Scorer (Sequoia scoring screen) has no console script: its launcher runs its environment's pythonw on
+     start_screen.py (a failed start is logged to <InstallRoot>\\logs\\scorer_start.log and shown), with
+     %USERPROFILE%\\AdAstra Scorer as the working folder. A missing environment, module or start_screen.py is a FAIL.
+  3. Shortcuts: Start menu folder "Ad Astra" (Workbench, Review Console, Scorer, Doctor) and, unless --no-desktop, the
+     Desktop (Workbench, Review Console, Scorer). Made with the Windows shell (WScript.Shell), values passed as environment
      variables, never pasted into script text. A shortcut that is already there and is not in this installer's
      inventory is never replaced.
   4. The install inventory <InstallRoot>\\.adastra\\install_inventory.json (Atrium INSTALL_PATH_DESIGN.md section 5):
@@ -25,11 +28,13 @@ finish (after phase 3 built the parts):
      managed, path only; the key itself is never opened). The previous inventory is kept as .kept-<time>.
   5. Core start-up: the Workbench is started for real, headless (CONCLAVE_WORKBENCH_SMOKE=1, the app's own one-tick
      launch self-test, Qt offscreen, a private single-instance key), and must exit 0. Hang guard only (RUN-3).
+  6. Scorer start-up: start_screen.py --check builds the Scorer's window headless and must exit 0; a window that opens
+     while the module says Conclave did not load (CONCLAVE_AVAILABLE, CONCLAVE_LOAD_ERROR) fails. Same hang guard.
 
 doctor (read-only, apart from the Workbench's own start-up log): re-checks a finished install: the repos at the
 release's commits (fetch_code verify), every part's verified environment, the reader record against LensRunner's
 own validator (loaded from the installed Conclave by path; it is standard library only), the Settings file reads,
-every managed touchpoint in the inventory still exists and points at something that exists, and the core start-up.
+every managed touchpoint in the inventory still exists and points at something that exists, and the core and Scorer start-ups.
 
 Never: a key read or written, a Windows setting or the PATH changed, anything deleted (SEC-1, SEC-8, SEC-9).
 Last line: NESTEGG-FINISH: PASS n | HOLD n | FAIL n  /  NESTEGG-DOCTOR: PASS n | HOLD n | FAIL n. Exit 0 / 2 / 1.
@@ -76,9 +81,12 @@ ip = _load("nestegg_install_parts", HERE / "install_parts.py")
 fc = _load("nestegg_fetch_code", HERE / "fetch_code.py")
 Report = ip.Report
 
-# (shortcut name, part, console script, phase-3 capture launcher file name)
+# (shortcut name, part, console script or "-m <module>", phase-3 capture launcher file name)
+SCORER_MODULE = "integration_gui"
+SCORER_FOLDER = r"%USERPROFILE%\AdAstra Scorer"  # its working folder: it writes relative paths
 APPS = (("Ad Astra Workbench", "workbench", "conclave-workbench", "Open Workbench.cmd"),
-        ("Ad Astra Review Console", "reviewconsole", "conclave-review-gui", "Open Review Console.cmd"))
+        ("Ad Astra Review Console", "reviewconsole", "conclave-review-gui", "Open Review Console.cmd"),
+        ("Ad Astra Scorer", "sequoia_bridge", f"-m {SCORER_MODULE}", "Open Scorer.cmd"))
 DOCTOR_NAME = "Ad Astra Doctor"
 
 
@@ -193,6 +201,10 @@ class Layout:
 
     def env_py(self, part: str) -> Path:
         return ip.env_python(self.envs / part)
+
+    @property
+    def start_screen(self) -> Path:
+        return self.src / "atrium" / "tools" / "nestegg" / "start_screen.py"
 
 
 def prereq_paths(lay: Layout) -> dict:
@@ -315,6 +327,24 @@ def _tool_lines(found: dict) -> list[str]:
     return lines
 
 
+def module_problem(lay: Layout, part: str, module: str) -> str | None:
+    """Why the part's environment cannot start this screen through start_screen.py, or None."""
+    py = lay.env_py(part)
+    pyw = py.with_name("pythonw.exe")
+    if not py.exists() or not pyw.exists():
+        return f"{py if not py.exists() else pyw} is missing (the {part} part is not installed)"
+    if not lay.start_screen.is_file():
+        return f"{lay.start_screen} is missing"
+    probe = f"import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('{module}') else 3)"
+    try:
+        r = subprocess.run([str(py), "-I", "-c", probe], env=ip.local_env(), capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"{py} could not be asked for the module {module} ({type(exc).__name__}: {exc})"
+    if r.returncode != 0:
+        return f"the module {module} is not installed in the {part} environment (exit {r.returncode}) {r.stderr.strip()[-200:]}".rstrip()
+    return None
+
+
 def launchers(rep: Report, lay: Layout, dry: bool) -> dict[str, Path]:
     """{shortcut name: what it starts}. Phase 3's capture launcher wins where it was written; otherwise a plain one
     in bin\\. A file in bin\\ this installer did not write is never replaced."""
@@ -326,21 +356,31 @@ def launchers(rep: Report, lay: Layout, dry: bool) -> dict[str, Path]:
             out[name] = cap
             rep.row("PASS", f"launcher {part}", f"{cap} (written by phase 3, Locutus capture ON)")
             continue
-        exe = ip.env_bin(lay.envs / part, script)
+        module = script.removeprefix("-m ") if script.startswith("-m ") else None
+        exe = lay.env_py(part).with_name("pythonw.exe") if module else ip.env_bin(lay.envs / part, script)
         dest = lay.bin / capture
         if dry:
-            rep.row("TODO", f"launcher {part}", f"would write {dest} to start {exe}")
+            rep.row("TODO", f"launcher {part}", f"would write {dest} to start {exe}{' ' + script if module else ''}")
             out[name] = dest
             continue
-        if not exe.exists():
-            rep.row("FAIL", f"launcher {part}", f"{exe} is missing (the {part} part is not installed); no launcher, no shortcut")
+        if module:
+            why = module_problem(lay, part, module)
+        else:
+            why = None if exe.exists() else f"{exe} is missing (the {part} part is not installed)"
+        if why:
+            rep.row("FAIL", f"launcher {part}", f"{why}; no launcher, no shortcut")
             continue
         if dest.exists() and BIN_MARK not in dest.read_text(encoding="utf-8", errors="replace"):
             rep.row("FAIL", f"launcher {part}", f"{dest} exists and was not written by this installer; left untouched")
             continue
         body = ["@echo off", BIN_MARK, "setlocal", *_tool_lines(found), *ip.mineru_launcher_lines(lay.envs),
-                'set "PYTHONPATH="', "set PYTHONUTF8=1",
-                f'start "" "{exe}" %*']
+                'set "PYTHONPATH="', "set PYTHONUTF8=1"]
+        if module:
+            body += [f'if not exist "{SCORER_FOLDER}" mkdir "{SCORER_FOLDER}"',
+                     f'cd /d "{SCORER_FOLDER}" || (echo The folder "{SCORER_FOLDER}" could not be opened. & pause & exit /b 1)',
+                     f'start "" "{exe}" -I "{lay.start_screen}" --module {module} --log "{lay.root / "logs" / "scorer_start.log"}"']
+        else:
+            body.append(f'start "" "{exe}" %*')
         try:
             lay.bin.mkdir(parents=True, exist_ok=True)
             dest.write_text("\r\n".join(body) + "\r\n", encoding="ascii", newline="")
@@ -349,7 +389,8 @@ def launchers(rep: Report, lay: Layout, dry: bool) -> dict[str, Path]:
             continue
         miss = [k for k in ("tesseract_dir", "poppler_bin", "mutool_dir") if not found.get(k)]
         note = f"; phase 1 recorded no {', '.join(miss)} (readers that need them will say so)" if miss else ""
-        rep.row("PASS", f"launcher {part}", f"{dest} (Locutus capture OFF: phase 3 did not write its launcher){note}")
+        capture_note = "" if module else " (Locutus capture OFF: phase 3 did not write its launcher)"
+        rep.row("PASS", f"launcher {part}", f"{dest}{capture_note}{note}")
         out[name] = dest
     return out
 
@@ -566,6 +607,30 @@ def wait_with_progress_guard(proc, out_files, quiet_s: float, *, activity=None, 
     return True
 
 
+def run_guarded(lay: Layout, label: str, argv: list[str], env: dict, timeout: int,
+                cwd: str | None = None) -> tuple[bool, subprocess.CompletedProcess]:
+    """(ended, result) of one start-up child under the progress hang guard (RUN-3); a stopped child is killed."""
+    psutil_mod = load_psutil(lay)
+    have_psutil = psutil_mod is not None
+    if not have_psutil:
+        print(f"{label} guard: psutil could not be loaded (not importable here and not in the workbench environment's "
+              f"site-packages), so only output growth counts as progress and the guard acts like a fixed {timeout}s clock "
+              "(RUN-3 wants a progress guard; psutil is declared in the workbench list and should be there)", file=sys.stderr)
+    # anonymous capture files: nothing is created by name, so nothing is left behind or has to be deleted (SEC-8)
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fo, \
+            tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fe:
+        proc = subprocess.Popen(argv, stdout=fo, stderr=fe, env=env, cwd=cwd)
+        ended = wait_with_progress_guard(
+            proc, [fo, fe], float(timeout), activity=(lambda: tree_cpu_seconds(proc.pid, psutil_mod)) if have_psutil else None,
+            note=lambda m: print(f"{label}: {m}", file=sys.stderr))
+        if not ended:
+            proc.kill()
+            proc.wait()
+        fo.flush(); fe.flush()
+        fo.seek(0); fe.seek(0)
+        return ended, subprocess.CompletedProcess(proc.args, proc.returncode, fo.read(), fe.read())
+
+
 def core_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIMEOUT_S) -> None:
     label = "core start-up"
     py = lay.env_py("workbench")
@@ -585,25 +650,7 @@ def core_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIMEO
     if extra:
         env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
     t0 = time.monotonic()
-    psutil_mod = load_psutil(lay)
-    have_psutil = psutil_mod is not None
-    if not have_psutil:
-        print("core start-up guard: psutil could not be loaded (not importable here and not in the workbench environment's "
-              f"site-packages), so only output growth counts as progress and the guard acts like a fixed {timeout}s clock "
-              "(RUN-3 wants a progress guard; psutil is declared in the workbench list and should be there)", file=sys.stderr)
-    # anonymous capture files: nothing is created by name, so nothing is left behind or has to be deleted (SEC-8)
-    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fo, \
-            tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fe:
-        proc = subprocess.Popen([str(py), "-I", "-m", "conclave_workbench"], stdout=fo, stderr=fe, env=env)
-        ended = wait_with_progress_guard(
-            proc, [fo, fe], float(timeout), activity=(lambda: tree_cpu_seconds(proc.pid, psutil_mod)) if have_psutil else None,
-            note=lambda m: print(f"core start-up: {m}", file=sys.stderr))
-        if not ended:
-            proc.kill()
-            proc.wait()
-        fo.flush(); fe.flush()
-        fo.seek(0); fe.seek(0)
-        r = subprocess.CompletedProcess(proc.args, proc.returncode, fo.read(), fe.read())
+    ended, r = run_guarded(lay, label, [str(py), "-I", "-m", "conclave_workbench"], env, timeout)
     if not ended:
         rep.row("FAIL", label, f"the Workbench made no progress (no output, no CPU) for {timeout}s: stopped by the hang guard")
         return
@@ -615,6 +662,39 @@ def core_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIMEO
         rep.row("FAIL", label, f"the Workbench start-up exited {r.returncode}: {tail}")
     rep.row("INFO", "review console start-up", "not started here: it has no headless self-test; its imports are "
                                                "proven by phase 3's probe")
+
+
+# ---------------------------------------------------------------- 6. Scorer start-up
+def scorer_startup(rep: Report, lay: Layout, dry: bool, timeout: int = SMOKE_TIMEOUT_S) -> None:
+    label = "scorer start-up"
+    py = lay.env_py("sequoia_bridge")
+    if dry:
+        rep.row("TODO", label, f"would build the Scorer's window headless once with {py}")
+        return
+    if not py.exists():
+        rep.row("FAIL", label, f"the sequoia_bridge environment is not built ({py})")
+        return
+    if not lay.start_screen.is_file():
+        rep.row("FAIL", label, f"{lay.start_screen} is missing")
+        return
+    env = ip.local_env({"PYTHONUTF8": "1"})
+    env.pop("PYTHONPATH", None)
+    found = prereq_paths(lay)
+    extra = [found[k] for k in ("tesseract_dir", "poppler_bin", "mutool_dir") if found.get(k)]
+    if extra:
+        env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
+    log = Path(tempfile.gettempdir()) / f"adastra-scorer-check-{os.getpid()}.log"  # written only on failure
+    t0 = time.monotonic()
+    ended, r = run_guarded(lay, label, [str(py), "-I", str(lay.start_screen), "--module", SCORER_MODULE,
+                                        "--log", str(log), "--check", "--require-true", "CONCLAVE_AVAILABLE",
+                                        "--require-none", "CONCLAVE_LOAD_ERROR"], env, timeout, cwd=tempfile.gettempdir())
+    if not ended:
+        rep.row("FAIL", label, f"the Scorer made no progress (no output, no CPU) for {timeout}s: stopped by the hang guard")
+    elif r.returncode == 0:
+        rep.row("PASS", label, f"the Scorer's window was built headless in {time.monotonic() - t0:.0f}s")
+    else:
+        tail = (r.stderr.strip() or r.stdout.strip())[-600:]
+        rep.row("FAIL", label, f"the Scorer start-up exited {r.returncode}: {tail}")
 
 
 # ---------------------------------------------------------------- doctor
@@ -793,6 +873,7 @@ def doctor(rep: Report, lay: Layout, shell=None) -> None:
                 rep.row("PASS", "install inventory", f"{len(left_ok)} shortcut(s) the user already had are present and were left alone; finish made none")
     print("--- start-up")
     core_startup(rep, lay, False)
+    scorer_startup(rep, lay, False)
 
 
 def final(rep: Report, tag: str, dry: bool = False) -> int:
@@ -851,6 +932,7 @@ def main(argv: list[str] | None = None) -> int:
     made = shortcuts(rep, lay, starts, not a.no_desktop, old if isinstance(old, dict) else None, dry)
     write_inventory(rep, lay, old if isinstance(old, dict) else None, made, settings, starts, dry)
     core_startup(rep, lay, dry)
+    scorer_startup(rep, lay, dry)
     return final(rep, "NESTEGG-FINISH", dry)
 
 
