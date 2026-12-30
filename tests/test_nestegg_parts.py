@@ -172,6 +172,7 @@ def test_every_list_belongs_to_a_part() -> None:
     names |= {f"{p['name']}_side_py{p['spoke_side_env']['python']}.txt" for p in PARTS["parts"] if p.get("spoke_side_env")}
     names |= {p["test_env"]["list"] for p in PARTS["parts"] if p.get("test_env")}
     names |= {f"_build_tools_py{p['python']}.txt" for p in PARTS["parts"]}  # build tools for the parts' own source (SET-10/14)
+    names |= {p["share_test_env"]["list"] for p in PARTS["parts"] if p.get("share_test_env")}
     names |= {f"_test_tools_py{p['python']}.txt" for p in PARTS["parts"]}  # one test-tools list per Python a part uses (3.12: HtrLens)
     for f in (LOCKS / "lists").iterdir():
         assert f.name in names, f.name
@@ -374,6 +375,27 @@ def test_test_env_part_runs_its_tests_in_a_separate_locked_env_then_deletes_it(t
     assert not any(c[0] == "main_py" for c in calls)  # never in the installed part's env
     assert "PASS  P" in out and "its locked test environment" in out
     assert not (tmp_path / "envs" / "P-test").exists()  # deleted after the run
+
+
+def test_share_tests_run_apart_in_their_own_env_and_every_file_runs_exactly_once(tmp_path, monkeypatch) -> None:
+    m = _mod()
+    part = {"name": "P", "roots": ["spoke"], "python": "3.13", "test_env": {"list": "x.txt", "roots": []},
+            "share_test_env": {"list": "s.txt", "roots": [], "tests": ["tests/test_share.py"]}}
+    (tmp_path / "spoke" / "tests").mkdir(parents=True)
+    (tmp_path / "spoke" / "tests" / "test_share.py").write_text("")
+    (tmp_path / "envs" / "_logs").mkdir(parents=True)
+    calls = []
+    monkeypatch.setattr(m, "read_list", lambda p: {})
+    monkeypatch.setattr(m, "run", lambda cmd, log, **k: calls.append((str(cmd[0]), [str(c) for c in cmd])) or 0)
+    monkeypatch.setattr(m, "_test_env", lambda *a, tag="test", **k: Path(tag))
+    m.own_tests(m.Report(), part, tmp_path, Path("main_py"), tmp_path / "envs", tmp_path / "envs" / "_logs" / "d.txt", "built", "status")
+    (main_py, main), (share_py, share) = calls
+    assert main_py == "test" and main[-2:] == ["--ignore=tests/test_share.py", "tests"]
+    assert share_py == "share-test" and share[-1] == "tests/test_share.py" and "tests" not in share
+    (tmp_path / "spoke" / "tests" / "test_share.py").unlink()  # a pinned commit without the file: one run, nothing left out
+    calls.clear()
+    m.own_tests(m.Report(), part, tmp_path, Path("main_py"), tmp_path / "envs", tmp_path / "envs" / "_logs" / "d.txt", "built", "status")
+    assert [c[-1] for _, c in calls] == ["tests"] and not any(a.startswith("--ignore") for _, c in calls for a in c)
 
 
 def test_workbench_run_button_points_at_the_harness_env(tmp_path, monkeypatch, capsys) -> None:

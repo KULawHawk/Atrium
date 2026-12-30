@@ -27,7 +27,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_LISTS = ("harness_adapters", "workbench", "PdfText", "StructuredHeuristic", "OcrTesseract", "OcrPaddle",
-                 "_test_env_workbench", "_test_tools")
+                 "_test_env_workbench", "_test_env_workbench_share",
+                 "_test_tools")
 
 
 def load(path: Path, name: str):
@@ -129,6 +130,11 @@ def install(root: Path, installer: Path, lists: list[str], tag: str) -> int:
     (envs / "_logs").mkdir(parents=True, exist_ok=True)
     ok = bad = 0
     for name in lists:
+        rel = Path("locks", "lists", f"{name}_py3.13.txt")
+        if installer.resolve().parent != HERE and (HERE / rel).is_file() and not (installer.resolve().parent / rel).is_file():
+            # an OLDER installer (the pre-#104 negative control) has no list this newer one added; never skipped for our own
+            print(f"SKIP  {name:<22} this older installer has no such list")
+            continue
         env = envs / f"ci_{name}"
         venv.EnvBuilder(with_pip=True, clear=True).create(env)
         py = ip.env_python(env)
@@ -152,7 +158,7 @@ def install(root: Path, installer: Path, lists: list[str], tag: str) -> int:
             if rc == 0 and chk.returncode == 0:
                 ok -= 1
             bad += 1
-    if not lists:
+    if not lists or not ok + bad:
         print("FAIL  no list was given, so nothing was installed or checked")
         bad += 1
     print(f"SAVED-COPY-INSTALL: {'FAIL ' + str(bad) if bad else 'PASS ' + str(ok)}")
