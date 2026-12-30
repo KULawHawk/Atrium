@@ -2575,11 +2575,33 @@ def own_hash_lines(pins: dict[str, str] | None) -> list[str] | None:
     return None if probs else sorted(ln for ln in lines if not ln.startswith("--"))
 
 
+def part_hash_lines(part: dict, repo: Path, own: dict[str, str] | None) -> list[str] | None:
+    """The SUMS hash lines of every list the part's environments are installed from: its own list, its side_env list
+    (platform markers applied as side_envs does), the build tools and, without a test_env, the test tools. None
+    (unknown) when any of these is missing or has a pin with no line. A spoke_side_env's hashes are in the spoke's
+    own requirements file, which "side list" covers."""
+    lists, py = LOCKS / "lists", part["python"]
+    sets = [own, read_list(lists / f"_build_tools_py{py}.txt") or None]  # an empty build tools list builds nothing
+    if not part.get("test_env"):
+        sets.append(read_list(lists / f"_test_tools_py{py}.txt"))
+    se = part.get("side_env")
+    if se:
+        pins = read_list(lists / f"_{se['name']}_cli_py{se['python']}.txt")
+        ef = repo / se["engine_file"] if se.get("engine_file") else None
+        if pins is not None and ef is not None and ef.is_file():
+            skip = "linux" if WIN else "win32"
+            gone = {n for n, p in engine_markers(ef).items() if p == skip}
+            pins = {n: v for n, v in pins.items() if n not in gone}
+        sets.append(pins)
+    found = [own_hash_lines(pins) for pins in sets]
+    return None if any(lines is None for lines in found) else sorted({ln for lines in found for ln in lines})
+
+
 def built_from(part: dict, src: Path) -> dict[str, str]:
     """A sha256 of each thing a part's environments and models are built from, as the code and kit ask for it NOW:
     "package list" (its locked list file), "in-repo closure" (the source folders installed and what their pyprojects
     declare), "side list" (side environments), "models" (model steps, pins and the reader's own fetch scripts),
-    "hash lines" (the SUMS hashes of its own list's pins; "" = unknown) and, only for a part that installs torch,
+    "hash lines" (the SUMS hashes of every list its environments are installed from; "" = unknown) and, only for a part that installs torch,
     "torch build" (CPU or CUDA)."""
     repo = src / part["repo"]
     own_list = LOCKS / "lists" / f"{part['name']}_py{part['python']}.txt"
@@ -2600,7 +2622,7 @@ def built_from(part: dict, src: Path) -> dict[str, str]:
             wanted += (asked["optional-dependencies"] or {}).get(x.strip(), [])
         torch = torch or any(_req_name(r) == "torch" for r in wanted)
     out["in-repo closure"] = _digest(*sorted(chunks))
-    hashed = own_hash_lines(pins)
+    hashed = part_hash_lines(part, repo, pins)
     out["hash lines"] = "" if hashed is None else _digest(*(ln.encode() for ln in hashed))
     side = []
     se = part.get("side_env")
