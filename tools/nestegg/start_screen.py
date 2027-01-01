@@ -138,10 +138,27 @@ def main(argv: list[str] | None = None) -> int:
         return code or 1
 
 
+def end_check(rc: int) -> None:
+    """End --check with `rc` and no Qt teardown: a half-built window or a running thread must not change the answer.
+
+    On Windows os._exit is not enough: it still unloads every DLL, and with the Scorer's web view alive that crashed
+    (0xC0000005 in pyside6.abi3.dll) after the check had passed. TerminateProcess unloads nothing. A crash before
+    this point still ends the process with its own code.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateProcess(kernel32.GetCurrentProcess(), rc & 0xFFFFFFFF)
+    os._exit(rc)  # other systems, and the fallback if TerminateProcess returned
+
+
 if __name__ == "__main__":
     rc = main()
-    if "--check" in sys.argv:  # no Qt teardown: a half-built window or a running thread must not change the answer
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(rc)
+    if "--check" in sys.argv:
+        end_check(rc)
     sys.exit(rc)

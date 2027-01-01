@@ -160,3 +160,28 @@ def test_an_error_after_the_screen_started_is_logged_and_shown(box, monkeypatch)
     assert m.main(["--module", "scr_later", "--log", str(log)]) == 0
     assert "ValueError: late" in log.read_text(encoding="utf-8")
     assert len(calls) == 1 and "hit an error" in calls[0][1] and str(log) in calls[0][1]
+
+
+# ---- how --check ends ----
+@pytest.mark.parametrize("os_name,expected", [("nt", ["terminate 3", "exit 3"]), ("posix", ["exit 3"])])
+def test_check_ends_by_terminate_process_on_windows(monkeypatch, os_name, expected) -> None:
+    """os._exit on Windows still unloads DLLs; that crashed after a passed check (Scorer web view alive)."""
+    import ctypes
+    import types
+
+    m = _mod()
+    calls: list[str] = []
+
+    class Fn:
+        def __init__(self, run):
+            self.run = run
+
+        def __call__(self, *a):
+            return self.run(*a)
+
+    kernel32 = types.SimpleNamespace(GetCurrentProcess=Fn(lambda: -1),
+                                     TerminateProcess=Fn(lambda handle, rc: calls.append(f"terminate {rc}")))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: kernel32, raising=False)
+    monkeypatch.setattr(m, "os", types.SimpleNamespace(name=os_name, _exit=lambda rc: calls.append(f"exit {rc}")))
+    m.end_check(3)
+    assert calls == expected
